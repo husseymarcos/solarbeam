@@ -1,0 +1,105 @@
+# Solarbeam: deploy an app to bulbasaur with Kamal.
+#
+# Call it from the app's CI, once the tests pass on main:
+#
+#   deploy:
+#       needs: [test]
+#       if: github.ref == 'refs/heads/main'
+#       permissions:
+#           contents: read
+#           packages: write
+#       uses: husseymarcos/solarbeam/.github/workflows/deploy.yml@main
+#       secrets: inherit
+#
+# README.md lists what the app needs.
+
+name: Solarbeam
+
+on:
+    workflow_call:
+        inputs:
+            kamal-version:
+                description: Kamal gem version. Every app on bulbasaur shares one kamal-proxy, so bump it here, for all apps at once.
+                type: string
+                default: 2.13.0
+            optional-secrets:
+                description: Space-separated names in .kamal/secrets that may be left unset.
+                type: string
+                default: ''
+
+permissions:
+    contents: read
+    packages: write
+
+jobs:
+    deploy:
+        name: Kamal deploy
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        # One deploy per app at a time, and never cancelled halfway: a killed
+        # Kamal leaves its deploy lock behind on bulbasaur.
+        concurrency:
+            group: solarbeam-${{ github.repository }}
+            cancel-in-progress: false
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: ruby/setup-ruby@v1
+              with:
+                  ruby-version: '3.4'
+
+            - name: Install Kamal
+              env:
+                  KAMAL_VERSION: ${{ inputs.kamal-version }}
+              run: gem install kamal --version "$KAMAL_VERSION" --no-document
+
+            - name: Connect to bulbasaur
+              env:
+                  KAMAL_SSH_KEY: ${{ secrets.KAMAL_SSH_KEY }}
+              run: |
+                  if [ -z "$KAMAL_SSH_KEY" ]; then
+                      echo "::error::This repo has no KAMAL_SSH_KEY secret. See the Solarbeam README."
+                      exit 1
+                  fi
+                  install -d -m 700 ~/.ssh
+                  printf '%s\n' "$KAMAL_SSH_KEY" > ~/.ssh/bulbasaur
+                  chmod 600 ~/.ssh/bulbasaur
+                  cat >> ~/.ssh/config <<'EOF'
+                  Host bulbasaur
+                      HostName 178.105.175.165
+                      User root
+                      IdentityFile ~/.ssh/bulbasaur
+                      IdentitiesOnly yes
+                  EOF
+                  echo '178.105.175.165 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE4Exz5SQoDpcKdfMNX/hatIOw/SgEGnsBNvUBrfZM/3' >> ~/.ssh/known_hosts
+
+            - name: Deploy
+              env:
+                  REPO_SECRETS: ${{ toJSON(secrets) }}
+                  OPTIONAL_SECRETS: ${{ inputs.optional-secrets }}
+                  # Logs in to GHCR on the runner and on bulbasaur. The app's
+                  # image package must give this repo Write: packages this
+                  # workflow creates get it automatically.
+                  KAMAL_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                  # Each repo secret becomes an environment variable, which
+                  # .kamal/secrets reads (APP_KEY=$APP_KEY).
+                  eval "$(jq -r 'to_entries[]
+                      | select(.key | test("^[A-Z_][A-Z0-9_]*$"))
+                      | select(.key != "KAMAL_SSH_KEY" and .key != "KAMAL_REGISTRY_PASSWORD")
+                      | "export \(.key)=\(.value | @sh)"' <<< "$REPO_SECRETS")"
+                  unset REPO_SECRETS
+
+                  # A secret with no value would deploy blank: stop instead.
+                  missing=""
+                  for name in $(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=.*/\2/p' .kamal/secrets | sort -u); do
+                      case " $OPTIONAL_SECRETS " in *" $name "*) continue ;; esac
+                      [ -n "${!name:-}" ] || missing="$missing $name"
+                  done
+                  if [ -n "$missing" ]; then
+                      echo "::error::Missing repo secrets:$missing. Add them under Settings > Secrets and variables > Actions."
+                      exit 1
+                  fi
+
+                  kamal deploy
+                  echo "Deployed \`${GITHUB_SHA::7}\` to bulbasaur." >> "$GITHUB_STEP_SUMMARY"
