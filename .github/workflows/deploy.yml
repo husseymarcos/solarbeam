@@ -18,10 +18,13 @@ name: Solarbeam
 on:
     workflow_call:
         inputs:
+            # bulbasaur's kamal-proxy is v0.9.2: Kamal 2.12 is the newest that
+            # accepts it. Kamal 2.13 needs v0.10.5, so run `kamal proxy reboot`
+            # (a few seconds' blip for every app) before moving past 2.12.
             kamal-version:
                 description: Kamal gem version. Every app on bulbasaur shares one kamal-proxy, so bump it here, for all apps at once.
                 type: string
-                default: 2.13.0
+                default: 2.12.0
             optional-secrets:
                 description: Space-separated names in .kamal/secrets that may be left unset.
                 type: string

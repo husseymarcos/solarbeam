@@ -65,12 +65,12 @@ Solarbeam is one reusable GitHub Actions workflow that every app on bulbasaur ca
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `kamal-version` | `2.13.0` | Kamal gem version used for the deploy |
+| `kamal-version` | `2.12.0` | Kamal gem version used for the deploy |
 | `optional-secrets` | none | Space-separated names in `.kamal/secrets` that may be left unset |
 
 ## Good to know
 
-- **One Kamal version for every app.** All the apps share bulbasaur's kamal-proxy, so bump `kamal-version` here rather than per app. If a new Kamal needs a newer proxy, the deploy stops and says so. Then run `kamal proxy reboot` once from any app's checkout. Every app blips for a few seconds while the proxy restarts.
+- **One Kamal version for every app.** All the apps share bulbasaur's kamal-proxy, so bump `kamal-version` here rather than per app. The proxy is v0.9.2, and Kamal 2.12 is the newest version that accepts it. Kamal 2.13 needs v0.10.5, so before moving past 2.12, run `kamal proxy reboot` once from any app's checkout. Every app blips for a few seconds while the proxy restarts.
 - **Missing secrets stop the deploy.** Every name `.kamal/secrets` defines needs a value unless `optional-secrets` lists it, so a blank key never reaches production.
 - **Image packages created outside Actions.** If the app's GHCR package existed before its first Solarbeam deploy, open the package settings, find Manage Actions access, and give the repo Write. Packages that Solarbeam creates don't need this.
 - **A stuck deploy lock.** If a run was cancelled mid-deploy, release Kamal's lock from a checkout of the app with `kamal lock release`.
