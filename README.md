@@ -1,6 +1,15 @@
-# Solarbeam
+<p align="center">
+  <img src="brand/solarbeam-icon.png" alt="Solarbeam" width="160" />
+</p>
 
-Merge to `main`, and the app is live on bulbasaur.
+<h1 align="center">Solarbeam</h1>
+
+<p align="center">
+  <strong>Merge to <code>main</code>, and the app is live on bulbasaur.</strong><br/>
+  GitHub Actions · Kamal · GHCR
+</p>
+
+---
 
 Solarbeam is one reusable GitHub Actions workflow that every app on bulbasaur calls once its tests pass. It installs Kamal, connects to bulbasaur, loads the app's secrets and runs `kamal deploy`. Kamal then builds the image on the runner, pushes it to GHCR and swaps the new container in behind kamal-proxy, which serves all the apps.
 
