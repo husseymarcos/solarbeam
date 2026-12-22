@@ -1,0 +1,552 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "erb"
+require "fileutils"
+require "json"
+require "open3"
+require "optparse"
+require "resolv"
+require "tmpdir"
+require "yaml"
+
+module Solarbeam
+  WORKFLOW = "husseymarcos/solarbeam/.github/workflows/deploy.yml"
+  SERVER = "bulbasaur"
+  SERVER_IP = "178.105.175.165"
+  SERVER_HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE4Exz5SQoDpcKdfMNX/hatIOw/SgEGnsBNvUBrfZM/3"
+  REGISTRY_SECRET = "KAMAL_REGISTRY_PASSWORD"
+  SSH_SECRET = "KAMAL_SSH_KEY"
+  ENV_FILES = %w[.env.deploy .env.production].freeze
+  CANCEL_PRS_ONLY = "${{ github.event_name == 'pull_request' }}"
+
+  class Failure < StandardError; end
+
+  module Shell
+    def self.run(*command, stdin: "")
+      out, err, status = Open3.capture3(*command, stdin_data: stdin)
+      [status.success?, out.strip, err.strip]
+    rescue Errno::ENOENT
+      [false, "", "#{command.first} is not installed"]
+    end
+
+    def self.run!(*command, stdin: "")
+      ok, out, err = run(*command, stdin: stdin)
+      raise Failure, "#{command.first(3).join(' ')} failed: #{err.empty? ? out : err}" unless ok
+
+      out
+    end
+  end
+
+  # KEY=value lines. Quotes are stripped and nothing is expanded.
+  def self.parse_env(text)
+    text.each_line.with_object({}) do |line, env|
+      match = line.chomp.match(/\A\s*(?:export\s+)?([A-Za-z_]\w*)=(.*)\z/)
+      next unless match
+
+      value = match[2].strip
+      quoted = value.match(/\A(["'])(.*)\1(?:\s+#.*)?\z/)
+      env[match[1]] = quoted ? quoted[2] : value.sub(/(?:\A|\s+)#.*\z/, "")
+    end
+  end
+
+  class Repo
+    DEPLOY = "config/deploy.yml"
+    SECRETS = ".kamal/secrets"
+
+    def name
+      info["nameWithOwner"].downcase
+    end
+
+    def app
+      name.split("/").last
+    end
+
+    def default_branch
+      info.dig("defaultBranchRef", "name").to_s.empty? ? "main" : info["defaultBranchRef"]["name"]
+    end
+
+    def deploy_config
+      return nil unless File.exist?(DEPLOY)
+
+      YAML.safe_load(ERB.new(File.read(DEPLOY)).result, aliases: true) || {}
+    end
+
+    def secret_names
+      return [] unless File.exist?(SECRETS)
+
+      Solarbeam.parse_env(File.read(SECRETS)).keys
+    end
+
+    def app_secret_names
+      secret_names - [REGISTRY_SECRET]
+    end
+
+    def github_secrets
+      Shell.run!("gh", "secret", "list", "-R", name, "--json", "name", "-q", ".[].name").split("\n")
+    end
+
+    def workflows
+      Dir[".github/workflows/*.{yml,yaml}"].sort.map { |path| Workflow.new(path) }
+    end
+
+    def deploy_workflow
+      workflows.find(&:deploys?)
+    end
+
+    private
+
+    def info
+      @info ||= JSON.parse(Shell.run!("gh", "repo", "view", "--json", "nameWithOwner,defaultBranchRef"))
+    end
+  end
+
+  class Workflow
+    attr_reader :path
+
+    def initialize(path)
+      @path = path
+      @text = File.read(path)
+    end
+
+    def yaml
+      @yaml ||= YAML.safe_load(@text, aliases: true) || {}
+    end
+
+    def jobs
+      yaml["jobs"] || {}
+    end
+
+    def deploy_job
+      jobs.values.find { |job| job["uses"].to_s.start_with?("#{WORKFLOW}@") }
+    end
+
+    def deploys?
+      !deploy_job.nil?
+    end
+
+    # YAML 1.1 reads a bare `on` key as true.
+    def runs_on_push_to?(branch)
+      triggers = yaml["on"] || yaml[true]
+      case triggers
+      when String then triggers == "push"
+      when Array then triggers.include?("push")
+      when Hash
+        return false unless triggers.key?("push")
+
+        push = triggers["push"] || {}
+        branches = push["branches"]
+        return !push.key?("tags") if branches.nil?
+
+        Array(branches).include?(branch)
+      end
+    end
+
+    def cancels_main?
+      concurrency = yaml["concurrency"]
+      concurrency.is_a?(Hash) && concurrency["cancel-in-progress"] == true
+    end
+
+    def add_deploy_job(branch)
+      last_key = @text.scan(/^([^\s#][^:\n]*):/).last
+      return false unless last_key && last_key.first == "jobs"
+
+      indent = @text[/^jobs:[^\n]*\n(?:\s*(?:#[^\n]*)?\n)*( +)\S/, 1]
+      job = Templates.deploy_job(branch, needs: jobs.keys, indent: indent)
+      text = @text.sub(/^(\s+cancel-in-progress:) true[ \t]*$/) { "#{Regexp.last_match(1)} #{CANCEL_PRS_ONLY}" }
+      File.write(path, "#{text.rstrip}\n\n#{job}")
+      true
+    end
+  end
+
+  module Templates
+    def self.deploy_job(branch, needs:, indent: "    ")
+      lines = ["deploy:"]
+      lines << "    needs: [#{needs.join(', ')}]" unless needs.empty?
+      lines += [
+        "    if: github.ref == 'refs/heads/#{branch}'",
+        "    permissions:",
+        "        contents: read",
+        "        packages: write",
+        "    uses: #{WORKFLOW}@main",
+        "    secrets: inherit"
+      ]
+      lines.map { |line| "#{indent}#{line.gsub('    ', indent)}\n" }.join
+    end
+
+    def self.workflow(branch)
+      <<~YAML
+        name: Deploy
+
+        on:
+            push:
+                branches: [#{branch}]
+
+        jobs:
+        #{deploy_job(branch, needs: []).chomp}
+      YAML
+    end
+
+    def self.deploy_config(repo, domain:, port:, secrets:)
+      env = secrets.empty? ? "" : "\nenv:\n    secret:\n#{secrets.map { |name| "        - #{name}\n" }.join}"
+      <<~YAML + env
+        service: #{repo.app}
+        image: #{repo.name}
+
+        servers:
+            - #{SERVER}
+
+        proxy:
+            ssl: true
+            host: #{domain}
+            app_port: #{port}
+            healthcheck:
+                path: /up
+
+        registry:
+            server: ghcr.io
+            username: #{repo.name.split('/').first}
+            password:
+                - #{REGISTRY_SECRET}
+
+        builder:
+            arch: amd64
+      YAML
+    end
+
+    def self.secrets(names)
+      [REGISTRY_SECRET, *names].map { |name| "#{name}=$#{name}\n" }.join
+    end
+  end
+
+  class Report
+    MARKS = { ok: "✓", todo: "✗", note: "!" }.freeze
+
+    attr_reader :failures
+
+    def initialize
+      @failures = 0
+    end
+
+    def ok(message)
+      line(:ok, message)
+    end
+
+    def note(message)
+      line(:note, message)
+    end
+
+    def todo(message)
+      @failures += 1
+      line(:todo, message)
+    end
+
+    def check(condition, good, bad)
+      condition ? ok(good) : todo(bad)
+    end
+
+    private
+
+    def line(kind, message)
+      puts "#{MARKS.fetch(kind)} #{message}"
+    end
+  end
+
+  class Init
+    def initialize(domain: nil, port: nil, env_file: nil)
+      @repo = Repo.new
+      @report = Report.new
+      @domain = domain
+      @port = port
+      @env_file = env_file || ENV_FILES.find { |path| File.exist?(path) }
+      raise Failure, "#{@env_file} does not exist" if @env_file && !File.exist?(@env_file)
+    end
+
+    def run
+      puts "Setting up #{@repo.name}\n\n"
+      refuse_tracked_env_file
+      write_deploy_config
+      write_secrets_file
+      write_workflow
+      load_app_secrets
+      load_ssh_key
+      puts "\nChecking the result\n\n"
+      Doctor.new.run
+    end
+
+    private
+
+    def env
+      @env ||= @env_file ? Solarbeam.parse_env(File.read(@env_file)) : {}
+    end
+
+    def refuse_tracked_env_file
+      return unless @env_file
+
+      tracked, = Shell.run("git", "ls-files", "--error-unmatch", "--", @env_file)
+      raise Failure, "#{@env_file} is committed to git. Untrack it and rotate its secrets first." if tracked
+    end
+
+    def write_deploy_config
+      return @report.ok("#{Repo::DEPLOY} exists, left as is") if File.exist?(Repo::DEPLOY)
+
+      write(Repo::DEPLOY, Templates.deploy_config(@repo, domain: domain, port: port, secrets: env_secret_names))
+    end
+
+    def write_secrets_file
+      return @report.ok("#{Repo::SECRETS} exists, left as is") if File.exist?(Repo::SECRETS)
+
+      write(Repo::SECRETS, Templates.secrets(env_secret_names))
+    end
+
+    def write_workflow
+      existing = @repo.deploy_workflow
+      return @report.ok("#{existing.path} already deploys with Solarbeam") if existing
+
+      branch = @repo.default_branch
+      candidates = @repo.workflows.select { |workflow| workflow.runs_on_push_to?(branch) }
+      return write(".github/workflows/deploy.yml", Templates.workflow(branch)) if candidates.empty?
+
+      ci = candidates.find { |workflow| File.basename(workflow.path, ".*") == "ci" }
+      ci ||= candidates.first if candidates.one?
+      if ci&.add_deploy_job(branch)
+        @report.ok("Added the deploy job to #{ci.path}, after #{ci.jobs.keys.join(', ')}")
+      else
+        @report.todo("Add this job to the workflow that runs the tests:\n\n#{Templates.deploy_job(branch, needs: ['test'])}")
+      end
+    end
+
+    def load_app_secrets
+      pending = @repo.app_secret_names - @repo.github_secrets
+      filled, empty = pending.partition { |name| !env[name].to_s.empty? }
+      filled.each do |name|
+        Shell.run!("gh", "secret", "set", name, "-R", @repo.name, stdin: env[name])
+        @report.ok("Loaded #{name} from #{@env_file}")
+      end
+      return if empty.empty?
+
+      @report.todo("No value for #{empty.join(', ')}. Put them in #{@env_file || ENV_FILES.first} and run this again.")
+    end
+
+    def load_ssh_key
+      return @report.ok("#{SSH_SECRET} is already set") if @repo.github_secrets.include?(SSH_SECRET)
+
+      Dir.mktmpdir("solarbeam") do |dir|
+        key = File.join(dir, "key")
+        Shell.run!("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", Server.key_comment(@repo.name), "-f", key)
+        Server.authorize(File.read("#{key}.pub").strip, @repo.name)
+        Server.verify(key, dir)
+        Shell.run!("gh", "secret", "set", SSH_SECRET, "-R", @repo.name, stdin: File.read(key))
+      end
+      @report.ok("Created a deploy key for #{SERVER} and loaded it as #{SSH_SECRET}")
+    end
+
+    def write(path, content)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, content)
+      @report.ok("Wrote #{path}")
+    end
+
+    def env_secret_names
+      env.keys - [REGISTRY_SECRET, SSH_SECRET]
+    end
+
+    def domain
+      @domain ||= ask_domain
+    end
+
+    def ask_domain
+      base = ENV["SOLARBEAM_DOMAIN"].to_s
+      default = base.empty? ? nil : "#{@repo.app}.#{base}"
+      return default if default && !$stdin.tty?
+      raise Failure, "Pass the app's domain with --domain" unless $stdin.tty?
+
+      print default ? "Domain [#{default}]: " : "Domain: "
+      answer = $stdin.gets.to_s.strip
+      answer = default.to_s if answer.empty?
+      raise Failure, "The app needs a domain" if answer.empty?
+
+      answer
+    end
+
+    def port
+      @port || (File.exist?("Dockerfile") && File.read("Dockerfile")[/^EXPOSE\s+(\d+)/i, 1]) || 80
+    end
+  end
+
+  module Server
+    # Replaces this repo's previous key, if any, and swaps the file in whole:
+    # a half-written authorized_keys would lock everyone out.
+    AUTHORIZE = <<~'SH'
+      set -eu
+      umask 077
+      IFS= read -r key
+      IFS= read -r comment
+      file="$HOME/.ssh/authorized_keys"
+      mkdir -p "$HOME/.ssh"
+      touch "$file"
+      next="$(mktemp "$file.XXXXXX")"
+      trap 'rm -f "$next"' EXIT
+      awk -v comment="$comment" '$NF != comment' "$file" > "$next"
+      printf '%s\n' "$key" >> "$next"
+      chmod 600 "$next"
+      mv "$next" "$file"
+    SH
+
+    def self.key_comment(repo)
+      "solarbeam:#{repo}"
+    end
+
+    def self.authorize(public_key, repo)
+      command = "sh -c '#{AUTHORIZE.gsub("'") { "'\\''" }}'"
+      Shell.run!("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", SERVER, command,
+                 stdin: "#{public_key}\n#{key_comment(repo)}\n")
+    end
+
+    # Connects the way the runner does: public IP, pinned host key, this key only.
+    def self.verify(key, dir)
+      known_hosts = File.join(dir, "known_hosts")
+      File.write(known_hosts, "#{SERVER_IP} #{SERVER_HOST_KEY}\n")
+      Shell.run!("ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+                 "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "UserKnownHostsFile=#{known_hosts}",
+                 "root@#{SERVER_IP}", "true")
+    end
+  end
+
+  class Doctor
+    def initialize
+      @repo = Repo.new
+      @report = Report.new
+    end
+
+    def run
+      check_image
+      check_config
+      check_workflow
+      check_secrets
+      check_package
+      puts
+      puts @report.failures.zero? ? "Ready: push to #{@repo.default_branch} to deploy." : "#{@report.failures} left to fix."
+      @report.failures.zero?
+    end
+
+    private
+
+    def check_image
+      @report.check(File.exist?("Dockerfile"), "Dockerfile", "No Dockerfile: Kamal builds the image from it")
+    end
+
+    def check_config
+      config = @repo.deploy_config
+      return @report.todo("No #{Repo::DEPLOY}. Run solarbeam init") unless config
+
+      hosts = server_hosts(config["servers"])
+      @report.check(hosts == [SERVER], "Deploys to #{SERVER}",
+                    "#{Repo::DEPLOY} must list #{SERVER} as its only server, not #{hosts.join(', ')}: runners know no other name")
+      @report.check(Array(config.dig("registry", "password")) == [REGISTRY_SECRET], "Registry password comes from Solarbeam",
+                    "registry.password in #{Repo::DEPLOY} must be #{REGISTRY_SECRET}")
+      proxy = config["proxy"]
+      domains = proxy.is_a?(Hash) ? [proxy["host"], *proxy["hosts"]].compact : []
+      @report.todo("No proxy.host in #{Repo::DEPLOY}") if domains.empty?
+      domains.each { |domain| check_dns(domain) }
+    end
+
+    def server_hosts(servers)
+      roles = servers.is_a?(Hash) ? servers.values : [servers]
+      roles.flat_map { |role| role.is_a?(Hash) ? role["hosts"] : role }.compact.flat_map do |host|
+        host.is_a?(Hash) ? host.keys : host
+      end.uniq
+    end
+
+    def check_dns(domain)
+      addresses = Resolv.getaddresses(domain)
+      @report.check(addresses.include?(SERVER_IP), "#{domain} points at #{SERVER}",
+                    "#{domain} must point at #{SERVER_IP} (now: #{addresses.empty? ? 'nothing' : addresses.join(', ')})")
+    end
+
+    def check_workflow
+      workflow = @repo.deploy_workflow
+      return @report.todo("No workflow calls Solarbeam. Run solarbeam init") unless workflow
+
+      job = workflow.deploy_job
+      problems = []
+      problems << "never runs on push to #{@repo.default_branch}" unless workflow.runs_on_push_to?(@repo.default_branch)
+      problems << "the deploy job needs `secrets: inherit`" unless job["secrets"] == "inherit"
+      permissions = job["permissions"] || workflow.yaml["permissions"]
+      writes = permissions.is_a?(Hash) ? permissions["packages"] == "write" : permissions == "write-all"
+      problems << "the deploy job needs `packages: write`" unless writes
+      problems << "set cancel-in-progress to #{CANCEL_PRS_ONLY}, or a cancelled deploy keeps Kamal's lock" if workflow.cancels_main?
+      return @report.ok("#{workflow.path} deploys with Solarbeam") if problems.empty?
+
+      problems.each { |problem| @report.todo("#{workflow.path}: #{problem}") }
+    end
+
+    def check_secrets
+      return @report.todo("No #{Repo::SECRETS}. Run solarbeam init") unless File.exist?(Repo::SECRETS)
+
+      names = @repo.secret_names
+      @report.todo("#{Repo::SECRETS} must define #{REGISTRY_SECRET}") unless names.include?(REGISTRY_SECRET)
+      from_files = File.read(Repo::SECRETS).scan(/^\s*(?:export\s+)?(\w+)=.*\.env/).flatten
+      from_files.each { |name| @report.todo("#{Repo::SECRETS} reads #{name} from a file the runner does not have. Use #{name}=$#{name}") }
+
+      optional = @repo.deploy_workflow&.deploy_job.to_h.dig("with", "optional-secrets").to_s.split
+      missing = @repo.app_secret_names + [SSH_SECRET] - optional - @repo.github_secrets
+      @report.check(missing.empty?, "Every repo secret is set", "Missing repo secrets: #{missing.join(', ')}")
+    end
+
+    # Only a finished deploy proves the package accepts this repo: GitHub has no
+    # API for a package's Actions access.
+    def check_package
+      return @report.ok("A Solarbeam deploy has already succeeded") if deployed_before?
+
+      owner, app = @repo.name.split("/")
+      found, _, error = Shell.run("gh", "api", "users/#{owner}/packages/container/#{app}")
+      return @report.ok("The first deploy will create the image package") if !found && error.include?("HTTP 404")
+
+      @report.note("If the image package #{app} was ever pushed by hand, give this repo Write under Manage Actions access:\n" \
+                   "  https://github.com/users/#{owner}/packages/container/#{app}/settings")
+    end
+
+    def deployed_before?
+      ok, runs = Shell.run("gh", "run", "list", "-R", @repo.name, "--branch", @repo.default_branch,
+                           "--status", "success", "--limit", "3", "--json", "databaseId", "-q", ".[].databaseId")
+      ok && runs.split("\n").any? do |id|
+        _, jobs = Shell.run("gh", "run", "view", id, "-R", @repo.name, "--json", "jobs",
+                            "-q", '.jobs[] | select(.conclusion == "success") | .name')
+        jobs.split("\n").any? { |job| job.end_with?("/ Kamal deploy") }
+      end
+    end
+  end
+
+  def self.main(argv)
+    options = {}
+    parser = OptionParser.new do |opts|
+      opts.banner = <<~TEXT
+        Usage: solarbeam init [options]   Set up this repo to deploy to #{SERVER}
+               solarbeam doctor           Check what is missing
+
+        Options for init:
+      TEXT
+      opts.on("--domain DOMAIN", "The app's domain. Default: <repo>.$SOLARBEAM_DOMAIN") { |value| options[:domain] = value }
+      opts.on("--port PORT", Integer, "The container's port. Default: the Dockerfile's EXPOSE") { |value| options[:port] = value }
+      opts.on("--env-file FILE", "Where the secrets are. Default: #{ENV_FILES.join(' or ')}") { |value| options[:env_file] = value }
+    end
+    command, *extra = parser.parse(argv)
+    return puts(parser) || true if command.nil?
+
+    raise Failure, "Unknown arguments: #{extra.join(' ')}" unless extra.empty?
+
+    env_file = options[:env_file] && File.expand_path(options[:env_file])
+    Dir.chdir(Shell.run!("git", "rev-parse", "--show-toplevel"))
+    case command
+    when "init" then Init.new(**options, env_file: env_file).run
+    when "doctor" then Doctor.new.run
+    else raise Failure, "Unknown command: #{command}. Try solarbeam --help"
+    end
+  rescue Failure, OptionParser::ParseError, Psych::SyntaxError => e
+    warn "solarbeam: #{e.message}"
+    false
+  end
+end
+
+exit(Solarbeam.main(ARGV) ? 0 : 1) if $PROGRAM_NAME == __FILE__
