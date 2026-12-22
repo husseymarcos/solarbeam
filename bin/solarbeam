@@ -62,6 +62,10 @@ module Solarbeam
       name.split("/").last
     end
 
+    def image
+      "#{name}/app"
+    end
+
     def default_branch
       info.dig("defaultBranchRef", "name").to_s.empty? ? "main" : info["defaultBranchRef"]["name"]
     end
@@ -191,7 +195,7 @@ module Solarbeam
       env = secrets.empty? ? "" : "\nenv:\n    secret:\n#{secrets.map { |name| "        - #{name}\n" }.join}"
       <<~YAML + env
         service: #{repo.app}
-        image: #{repo.name}
+        image: #{repo.image}
 
         servers:
             - #{SERVER}
@@ -494,17 +498,15 @@ module Solarbeam
       @report.check(missing.empty?, "Every repo secret is set", "Missing repo secrets: #{missing.join(', ')}")
     end
 
-    # Only a finished deploy proves the package accepts this repo: GitHub has no
-    # API for a package's Actions access.
+    # A package pushed by hand rejects the runner, and GitHub has no API to let
+    # it in. A name nobody has pushed yet is created by the deploy, with access.
     def check_package
+      image = @repo.deploy_config&.fetch("image", nil)
+      return if image.nil? || image == @repo.image
       return @report.ok("A Solarbeam deploy has already succeeded") if deployed_before?
 
-      owner, app = @repo.name.split("/")
-      found, _, error = Shell.run("gh", "api", "users/#{owner}/packages/container/#{app}")
-      return @report.ok("The first deploy will create the image package") if !found && error.include?("HTTP 404")
-
-      @report.note("If the image package #{app} was ever pushed by hand, give this repo Write under Manage Actions access:\n" \
-                   "  https://github.com/users/#{owner}/packages/container/#{app}/settings")
+      @report.note("If #{image} was ever pushed by hand, set `image: #{@repo.image}` in #{Repo::DEPLOY}: " \
+                   "the deploy creates that package with the access it needs")
     end
 
     def deployed_before?
