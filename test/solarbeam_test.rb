@@ -17,7 +17,6 @@ class SolarbeamTest < Minitest::Test
       "secret list") ls "$FAKE/secrets" ;;
       "secret set") cat > "$FAKE/secrets/$3" ;;
       "run list") ;;
-      api*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
     esac
   SH
   SSH = <<~'SH'
@@ -92,7 +91,7 @@ class SolarbeamTest < Minitest::Test
     out, = init
 
     config = YAML.safe_load(read("config/deploy.yml"))
-    assert_equal ["myapp", "acme/myapp", ["bulbasaur"]], config.values_at("service", "image", "servers")
+    assert_equal ["myapp", "acme/myapp/app", ["bulbasaur"]], config.values_at("service", "image", "servers")
     assert_equal ["myapp.invalid", 8000], config["proxy"].values_at("host", "app_port")
     assert_equal %w[APP_KEY MAIL_KEY], config["env"]["secret"]
     assert_equal "KAMAL_REGISTRY_PASSWORD=$KAMAL_REGISTRY_PASSWORD\nAPP_KEY=$APP_KEY\nMAIL_KEY=$MAIL_KEY\n", read(".kamal/secrets")
@@ -175,7 +174,7 @@ class SolarbeamTest < Minitest::Test
   end
 
   def test_doctor_names_each_problem
-    put "config/deploy.yml", "servers:\n  web:\n    - 100.95.17.80\nregistry:\n  password: [GHCR_TOKEN]\nproxy:\n  host: myapp.invalid\n"
+    put "config/deploy.yml", "image: acme/myapp\nservers:\n  web:\n    - 100.95.17.80\nregistry:\n  password: [GHCR_TOKEN]\nproxy:\n  host: myapp.invalid\n"
     put ".kamal/secrets", "GHCR_TOKEN=$(grep GHCR_TOKEN .env.deploy)\n"
     put ".github/workflows/ci.yml", <<~YAML
       on: { push: { branches: [main] } }
@@ -189,7 +188,7 @@ class SolarbeamTest < Minitest::Test
     refute ok
     ["not 100.95.17.80", "registry.password", "myapp.invalid must point", "secrets: inherit", "packages: write",
      "cancel-in-progress", "must define KAMAL_REGISTRY_PASSWORD", "GHCR_TOKEN from a file",
-     "Missing repo secrets: GHCR_TOKEN, KAMAL_SSH_KEY"].each { |problem| assert_includes out, problem }
+     "Missing repo secrets: GHCR_TOKEN, KAMAL_SSH_KEY", "image: acme/myapp/app"].each { |problem| assert_includes out, problem }
   end
 
   def test_the_cli_and_the_workflow_agree_on_the_server

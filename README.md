@@ -44,7 +44,7 @@ git add .github .kamal config && git commit -m "Deploy with Solarbeam" && git pu
 
     ```yaml
     service: myapp
-    image: husseymarcos/myapp
+    image: husseymarcos/myapp/app
 
     servers:
         - bulbasaur
@@ -108,6 +108,6 @@ git add .github .kamal config && git commit -m "Deploy with Solarbeam" && git pu
 
 - **One Kamal version for every app.** All the apps share bulbasaur's kamal-proxy, so bump `kamal-version` here rather than per app. The proxy is v0.9.2, and Kamal 2.12 is the newest version that accepts it. Kamal 2.13 needs v0.10.5, so before moving past 2.12, run `kamal proxy reboot` once from any app's checkout. Every app blips for a few seconds while the proxy restarts.
 - **Missing secrets stop the deploy.** Every name `.kamal/secrets` defines needs a value unless `optional-secrets` lists it, so a blank key never reaches production.
-- **Image packages created outside Actions.** If the app's GHCR package existed before its first Solarbeam deploy, open the package settings, find Manage Actions access, and give the repo Write. Packages that Solarbeam creates don't need this.
+- **Image packages created outside Actions.** GHCR rejects the runner if the image was first pushed by hand, and GitHub has no API to grant access. Use a name nobody has pushed, such as `image: husseymarcos/myapp/app`: the deploy creates that package with the access it needs. `init` already does this.
 - **A stuck deploy lock.** If a run was cancelled mid-deploy, release Kamal's lock from a checkout of the app with `kamal lock release`.
 - **`KAMAL_SSH_KEY` is root on bulbasaur.** Any workflow in a repo that holds it can run anything on the server. `init` labels each key `solarbeam:<owner>/<repo>` in bulbasaur's `authorized_keys`; delete that line to cut one repo off.
