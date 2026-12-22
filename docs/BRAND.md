@@ -1,34 +1,36 @@
-# Solarbeam — Brand Brief (v0, locked 2026-12-21)
+# Solarbeam — Brand Brief (v1, locked 2026-12-22)
 
-Status: mark, palette and voice are locked. There is no product UI yet, so the exports wait for a page. Icon artwork is AI-drawn direction; redraw professionally before a public launch.
+Status: mark, palette and voice are locked. There is no product UI yet, so the exports wait for a page. Icon artwork is AI-drawn direction; redraw as vector before a public launch.
 
 ## Settled decisions
 - **Market and language:** developers who deploy their own apps to bulbasaur, mostly the owner and coding agents. English.
 - **Name:** Solarbeam. Domain and trademark checks: not done, since it is an internal tool (see open items).
-- **Emoji:** 🌱 a sprout firing a beam of sunlight. Why it fits: Solar Beam gathers sunlight and then fires; Solarbeam waits for CI to pass and then fires the deploy.
+- **Mark concept:** a luminous horizon orb — deep twilight cobalt at the top transitioning through a bright horizon line of light into warm solar amber and tangerine below, on a clean mist-white ground. No mascot, no face, no eyes. Why it fits: calm before the deploy, bright solar horizon when `main` ships.
 - **Personality:** bright and fearless, wrapped in sunlight. Serious states (a failed deploy, a missing secret, a held lock) stay calm and plain; brand moments (the README header, a green deploy summary) carry the beam.
-- **Theme base:** dark.
+- **Theme base:** dark (with a light-ground squircle mark that reads cleanly on both light and dark GitHub READMEs).
 
 ## Palette
-Base colour: `#FFB627` (owner's pick; the icon's beam gold reads `#FBAF06`). Ink, Night, Deep, Beam and Glow come from `brandkit.mjs palette`. Leaf is sampled from the sprout's leaves, which cover 5.9% of the icon, too little for the palette's top twelve.
+Extracted from `brand/icon-master.png` via `brandkit.py palette` (dominant colours: Mist `#F6F6F9`, Horizon `#FD8617`, Twilight `#3475E2`, Sky Mist `#8FB2EA`, Sunlit `#FBD06E`, Base `#FDB332`).
 
 | Token | Hex | Role |
 | --- | --- | --- |
-| Base | `#FFB627` | the beam: brand moments, links and highlights on dark, chart fills |
-| Deep | `#6A2D01` | buttons and badges on dark that carry Beam text |
-| Ink | `#040100` | the night ground: page background; text on Base, Leaf and Flare |
-| Night | `#2F1300` | raised panels and code blocks on Ink |
-| Beam | `#FEFEF8` | body text and headings on Ink, Night and Deep |
-| Leaf (accent) | `#7CB20B` | the one accent: success and live states, never body text |
-| Flare | `#FF5E3A` | failed deploys and alerts only |
-| Glow (mascot) | `#DF7C05` | the halo around the beam and the sprout; artwork only |
+| Base | `#FDB332` | solar amber: brand moments, links and highlights on dark, chart fills |
+| Horizon (artwork) | `#FD8617` | lower orb glow and warm accents in artwork |
+| Twilight | `#3475E2` | upper orb sky; artwork and light-surface accents |
+| Sky | `#6BA1F5` | links and secondary highlights on dark surfaces |
+| Deep | `#1F3B73` | buttons and badges on dark that carry Beam text |
+| Ink | `#0D111A` | the night ground: page background; text on Base, Leaf and Flare |
+| Night | `#171D2B` | raised panels and code blocks on Ink |
+| Beam | `#F6F6F9` | body text and headings on Ink, Night and Deep; the icon's mist ground |
+| Leaf (accent) | `#7CB20B` | success and live states, never body text |
+| Flare | `#FF6A3D` | failed deploys and alerts only |
 
-Contrast: Beam on Ink = 20.6:1, Beam on Night = 17.1:1, Beam on Deep = 10.4:1, Base on Ink = 11.9:1, Ink on Base = 11.9:1, Base on Night = 9.9:1, Base on Deep = 6.0:1, Leaf on Ink = 8.2:1, Ink on Leaf = 8.2:1, Flare on Ink = 6.8:1, Ink on Flare = 6.8:1, Flare on Night = 5.7:1. Every pair clears 4.5:1. Status colours (Leaf OK, Base running, Flare failed) always come with text: `✓ live`, `● deploying`, `✗ failed`.
+Contrast: Beam on Ink = 17.5:1, Beam on Night = 15.6:1, Beam on Deep = 10.1:1, Base on Ink = 10.5:1, Ink on Base = 10.5:1, Base on Night = 9.4:1, Sky on Ink = 7.2:1, Sky on Night = 6.4:1, Leaf on Ink = 7.4:1, Ink on Leaf = 7.4:1, Flare on Ink = 6.6:1, Ink on Flare = 6.6:1. Every pair clears 4.5:1. Status colours (Leaf OK, Base running, Flare failed) always come with text: `✓ live`, `● deploying`, `✗ failed`.
 
-## Icon and mascot
-- **Mark:** a two-leaf sprout at the bottom centre firing a vertical beam of sunlight to the top edge, with golden sparks drifting up. The leaves are Leaf green, the beam is white-hot at its core with solar gold edges, and the full-bleed ground is Ink. No face. Style: Glow on dark (`styles.md` #2).
-- **Files:** `brand/icon-master.png` (1024 px master), `brand/solarbeam-icon.png` (512 px with transparent squircle corners, for the README), `brand/variants/` (the four drafts and their board, #4 chosen), exports in `brand/export/`.
-- **Where it appears:** the README header at 160 px, the repo's social preview, and a deploy summary if it ever carries an image. **Never:** without its dark ground (the glow disappears on light), recoloured, with a face added, or beside Pokémon art.
+## Icon and mark
+- **Mark:** a sculptural, softly airbrushed horizon orb on a clean `#F6F6F9` mist-white ground — twilight cobalt (`#3475E2`) above, blazing solar gold (`#FDB332`) to tangerine (`#FD8617`) below, divided by a crisp glowing curved horizon beam. No face, no eyes, no mascot.
+- **Files:** `brand/icon-master.png` (1024 px full-bleed square master), `brand/solarbeam-icon.png` (512 px with transparent squircle corners, for the README), `brand/variants/` (the four non-mascot sculptural drafts and their board, #3 Horizon Orb chosen), exports in `brand/export/`.
+- **Where it appears:** the README header at 160 px, the repo's social preview, and a deploy summary if it ever carries an image. **Never:** add eyes or a face, recolour the horizon gradient, or place beside Pokémon art.
 
 ## Wordmark
 `solarbeam.` lowercase, extrabold, tight tracking. Base on Ink; Ink on Base for the rare light surface.
@@ -50,4 +52,4 @@ Readers are developers, often coding agents, at the moment a deploy matters. Sho
 2. The name nods to a Pokémon move. Fine for a personal deploy tool; check the trademark before Solarbeam becomes a public product.
 3. Nothing uses `brand/export/` yet. Wire `web/` in if Solarbeam ever gets a page.
 4. Upload a 1280 × 640 social preview in the repo settings (GitHub has no API for it).
-5. A light-ground version of the mark, if it ever has to sit on a light page.
+5. A dark-ground variant of the mark (`icon-master-dark.png`), if a dark-mode iOS/macOS app icon is ever needed.
