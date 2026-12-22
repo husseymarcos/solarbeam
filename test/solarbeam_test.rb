@@ -218,6 +218,18 @@ class SolarbeamTest < Minitest::Test
      "Missing repo secrets: GHCR_TOKEN, KAMAL_SSH_KEY", "image: acme/myapp/app"].each { |problem| assert_includes out, problem }
   end
 
+  def test_doctor_accepts_a_file_as_the_fallback_for_the_environment
+    put ".kamal/secrets", <<~'SH'
+      A=$(printenv A || grep -m1 '^A=' .env.production | cut -d= -f2-)
+      B=${B:-$(grep '^B=' .env.production)}
+      C=$(grep '^C=' .env.production)
+    SH
+    out, = solarbeam("doctor")
+
+    refute_match(/reads [AB] from a file/, out)
+    assert_includes out, "reads C from a file"
+  end
+
   def test_the_cli_and_the_workflow_agree_on_the_server
     workflow = File.read(File.expand_path("../.github/workflows/deploy.yml", __dir__))
 

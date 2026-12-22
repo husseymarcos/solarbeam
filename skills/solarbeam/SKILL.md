@@ -22,6 +22,10 @@ For credentials use a private input tool such as `request_secret` when there is 
 
 ### 1. Learn the app
 
+Run `git fetch` and work in a new worktree from the remote default branch: the local checkout may be weeks behind or hold someone's unfinished work.
+
+**Already set up?** If a workflow there calls `husseymarcos/solarbeam` and its last deploy succeeded, run `solarbeam doctor`, check that the site answers, report, and stop.
+
 Read the Dockerfile, the existing `config/deploy.yml`, `.kamal/secrets`, CI and `.env*.example`, then what already runs:
 
 ```sh
@@ -37,7 +41,7 @@ Done when you can name the domain, port, storage path, process roles and every s
 
 ### 2. Make it deployable
 
-Work on a new branch. Add whatever is missing:
+Add whatever is missing:
 
 - A Dockerfile that builds for amd64 and has `EXPOSE`.
 - `/up` answering 200 without login.
