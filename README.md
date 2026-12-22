@@ -15,6 +15,31 @@ Solarbeam is one reusable GitHub Actions workflow that every app on bulbasaur ca
 
 ## Add an app
 
+Install the CLI once. It needs Ruby, a logged-in [`gh`](https://cli.github.com) and `ssh bulbasaur` working:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/husseymarcos/solarbeam/main/bin/solarbeam -o ~/.local/bin/solarbeam
+chmod +x ~/.local/bin/solarbeam
+```
+
+Then, in an app that has a `Dockerfile` and answers 200 at `/up`, put its secrets in a gitignored `.env.deploy` and run:
+
+```sh
+solarbeam init --domain myapp.example.com
+git add .github .kamal config && git commit -m "Deploy with Solarbeam" && git push
+```
+
+`init` writes `config/deploy.yml`, `.kamal/secrets` and the deploy job, loads the secrets into the repo, and gives it its own SSH key for bulbasaur. The private key goes straight to GitHub and is not kept on your machine. Files and secrets that already exist are left alone, so it is safe to run again.
+
+`solarbeam doctor` checks the setup, DNS included, and says what is missing. `init` ends with it.
+
+**Skip DNS too.** Point a wildcard such as `*.apps.example.com` at `178.105.175.165` and export `SOLARBEAM_DOMAIN=apps.example.com`. Every app then gets `<repo>.apps.example.com` without `--domain`.
+
+**Change a secret** with `gh secret set NAME`, since `init` never overwrites one. **Replace the SSH key** with `gh secret delete KAMAL_SSH_KEY && solarbeam init`, which also removes the old key from bulbasaur.
+
+<details>
+<summary>What <code>init</code> sets up, to do it by hand</summary>
+
 1. **`config/deploy.yml`.** Give the app its own `service`, `image` and `proxy.host`:
 
     ```yaml
@@ -70,6 +95,8 @@ Solarbeam is one reusable GitHub Actions workflow that every app on bulbasaur ca
 
 5. **DNS.** Point the app's domain at `178.105.175.165`. kamal-proxy gets the certificate on the first deploy.
 
+</details>
+
 ## Inputs
 
 | Input | Default | Meaning |
@@ -83,4 +110,4 @@ Solarbeam is one reusable GitHub Actions workflow that every app on bulbasaur ca
 - **Missing secrets stop the deploy.** Every name `.kamal/secrets` defines needs a value unless `optional-secrets` lists it, so a blank key never reaches production.
 - **Image packages created outside Actions.** If the app's GHCR package existed before its first Solarbeam deploy, open the package settings, find Manage Actions access, and give the repo Write. Packages that Solarbeam creates don't need this.
 - **A stuck deploy lock.** If a run was cancelled mid-deploy, release Kamal's lock from a checkout of the app with `kamal lock release`.
-- **`KAMAL_SSH_KEY` is root on bulbasaur.** Any workflow in a repo that holds it can run anything on the server.
+- **`KAMAL_SSH_KEY` is root on bulbasaur.** Any workflow in a repo that holds it can run anything on the server. `init` labels each key `solarbeam:<owner>/<repo>` in bulbasaur's `authorized_keys`; delete that line to cut one repo off.
