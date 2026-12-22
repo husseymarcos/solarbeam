@@ -167,6 +167,33 @@ class SolarbeamTest < Minitest::Test
     assert_empty Dir.children("#{@fake}/secrets")
   end
 
+  def test_init_in_a_worktree_reads_the_main_checkouts_env_file
+    git = ["git", "-C", @repo, "-c", "user.name=a", "-c", "user.email=a@b.invalid"]
+    system(*git, "add", "Dockerfile")
+    system(*git, "commit", "-qm", "App")
+    system(*git, "worktree", "add", "-q", "#{@root}/tree", "-b", "deploy", err: File::NULL)
+    main = @repo
+    @repo = "#{@root}/tree"
+    init
+
+    assert_equal "base64:a=b", secret("APP_KEY")
+    assert_path_exists "#{@repo}/config/deploy.yml"
+    refute_path_exists "#{main}/config/deploy.yml"
+  end
+
+  def test_doctor_warns_when_stored_files_have_no_volume
+    out, = init
+    refute_includes out, "empty storage"
+
+    put "go.mod", "require modernc.org/sqlite v1.0.0\n"
+    out, = solarbeam("doctor")
+    assert_includes out, "empty storage"
+
+    put "config/deploy.yml", "#{read('config/deploy.yml')}\nvolumes:\n    - 'myapp_storage:/app/storage'\n"
+    out, = solarbeam("doctor")
+    refute_includes out, "empty storage"
+  end
+
   def test_domain_defaults_to_the_shared_one
     solarbeam("init", env: { "SOLARBEAM_DOMAIN" => "apps.invalid" })
 
