@@ -509,7 +509,8 @@ module Solarbeam
 
       names = @repo.secret_names
       @report.todo("#{Repo::SECRETS} must define #{REGISTRY_SECRET}") unless names.include?(REGISTRY_SECRET)
-      from_files = File.read(Repo::SECRETS).scan(/^\s*(?:export\s+)?(\w+)=.*\.env/).flatten
+      from_files = File.read(Repo::SECRETS).scan(/^\s*(?:export\s+)?(\w+)=(.*\.env.*)$/)
+                       .reject { |name, value| value.match?(/printenv #{name}\s*\|\||\$\{#{name}:-/) }.map(&:first)
       from_files.each { |name| @report.todo("#{Repo::SECRETS} reads #{name} from a file the runner does not have. Use #{name}=$#{name}") }
 
       optional = @repo.deploy_workflow&.deploy_job.to_h.dig("with", "optional-secrets").to_s.split
