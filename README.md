@@ -13,7 +13,20 @@
 
 Solarbeam is one reusable GitHub Actions workflow that every app on bulbasaur calls once its tests pass. It installs Kamal, connects to bulbasaur, loads the app's secrets and runs `kamal deploy`. Kamal then builds the image on the runner, pushes it to GHCR and swaps the new container in behind kamal-proxy, which serves all the apps.
 
-## Add an app
+## Let an agent do it
+
+Clone this repo and link the CLI and its skill once:
+
+```sh
+mkdir -p ~/.local/bin ~/.agents/skills ~/.claude/skills
+ln -s "$PWD/bin/solarbeam" ~/.local/bin/solarbeam
+ln -s "$PWD/skills/solarbeam" ~/.agents/skills/solarbeam
+ln -s "$PWD/skills/solarbeam" ~/.claude/skills/solarbeam
+```
+
+Then, in any app, tell the agent **"set up CI/CD with Solarbeam"**. It sets everything up, merges the PR and follows the first deploy until the app is live. It stops at most once, for what only you have, such as a third-party API key. `git pull` here updates both.
+
+## Add an app yourself
 
 Install the CLI once. It needs Ruby, a logged-in [`gh`](https://cli.github.com) and `ssh bulbasaur` working:
 
@@ -22,12 +35,14 @@ curl -fsSL https://raw.githubusercontent.com/husseymarcos/solarbeam/main/bin/sol
 chmod +x ~/.local/bin/solarbeam
 ```
 
-Then, in an app that has a `Dockerfile` and answers 200 at `/up`, put its secrets in a gitignored `.env.deploy` and run:
+Then, in an app that has a `Dockerfile` and answers 200 at `/up`, put its secrets in a gitignored `.env.deploy` and run (from a worktree, `init` also finds the file in the main checkout):
 
 ```sh
 solarbeam init --domain myapp.example.com
 git add .github .kamal config && git commit -m "Deploy with Solarbeam" && git push
 ```
+
+**Before pushing, add `volumes` to `config/deploy.yml` if the app keeps SQLite or uploads.** Without it every deploy starts with empty storage. `doctor` warns when it notices.
 
 `init` writes `config/deploy.yml`, `.kamal/secrets` and the deploy job, loads the secrets into the repo, and gives it its own SSH key for bulbasaur. The private key goes straight to GitHub and is not kept on your machine. Files and secrets that already exist are left alone, so it is safe to run again.
 

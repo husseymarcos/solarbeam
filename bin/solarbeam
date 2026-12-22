@@ -18,6 +18,7 @@ module Solarbeam
   REGISTRY_SECRET = "KAMAL_REGISTRY_PASSWORD"
   SSH_SECRET = "KAMAL_SSH_KEY"
   ENV_FILES = %w[.env.deploy .env.production].freeze
+  STACK_FILES = %w[config/deploy.yml Dockerfile go.mod Gemfile package.json requirements.txt pyproject.toml].freeze
   CANCEL_PRS_ONLY = "${{ github.event_name == 'pull_request' }}"
 
   class Failure < StandardError; end
@@ -84,6 +85,16 @@ module Solarbeam
 
     def app_secret_names
       secret_names - [REGISTRY_SECRET]
+    end
+
+    # Gitignored files stay behind in the main checkout when this is a worktree.
+    def env_file
+      checkouts = [Dir.pwd, Shell.run!("git", "worktree", "list", "--porcelain")[/\Aworktree (.+)$/, 1]].compact.uniq
+      checkouts.product(ENV_FILES).map { |dir, name| File.join(dir, name) }.find { |path| File.exist?(path) }
+    end
+
+    def stores_files?
+      STACK_FILES.select { |path| File.exist?(path) }.any? { |path| File.read(path).match?(/sqlite|^VOLUME\b/i) }
     end
 
     def github_secrets
@@ -262,7 +273,7 @@ module Solarbeam
       @report = Report.new
       @domain = domain
       @port = port
-      @env_file = env_file || ENV_FILES.find { |path| File.exist?(path) }
+      @env_file = env_file || @repo.env_file
       raise Failure, "#{@env_file} does not exist" if @env_file && !File.exist?(@env_file)
     end
 
@@ -287,7 +298,7 @@ module Solarbeam
     def refuse_tracked_env_file
       return unless @env_file
 
-      tracked, = Shell.run("git", "ls-files", "--error-unmatch", "--", @env_file)
+      tracked, = Shell.run("git", "-C", File.dirname(@env_file), "ls-files", "--error-unmatch", "--", File.basename(@env_file))
       raise Failure, "#{@env_file} is committed to git. Untrack it and rotate its secrets first." if tracked
     end
 
@@ -453,6 +464,14 @@ module Solarbeam
       domains = proxy.is_a?(Hash) ? [proxy["host"], *proxy["hosts"]].compact : []
       @report.todo("No proxy.host in #{Repo::DEPLOY}") if domains.empty?
       domains.each { |domain| check_dns(domain) }
+      check_volumes(config)
+    end
+
+    def check_volumes(config)
+      return if Array(config["volumes"]).any? || !@repo.stores_files?
+
+      @report.note("This app seems to use SQLite or a volume, and #{Repo::DEPLOY} has no `volumes`: " \
+                   "each deploy would start with empty storage")
     end
 
     def server_hosts(servers)
