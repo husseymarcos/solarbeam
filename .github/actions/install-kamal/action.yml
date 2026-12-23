@@ -1,0 +1,45 @@
+name: Install Kamal
+description: Ruby and Kamal, from the caller's cache when an earlier run left it there.
+
+inputs:
+    kamal-version:
+        description: Kamal gem version.
+        required: true
+
+runs:
+    using: composite
+    steps:
+        - uses: ruby/setup-ruby@v1
+          with:
+              ruby-version: '3.4'
+
+        # Some of Kamal's gems compile against this exact Ruby and runner image.
+        - name: Locate the gems
+          id: gems
+          shell: bash
+          env:
+              KAMAL_VERSION: ${{ inputs.kamal-version }}
+          run: |
+              ruby_version="$(ruby -e 'print RUBY_VERSION')"
+              echo "key=kamal-$KAMAL_VERSION-ruby-${ruby_version:?}-${ImageOS:?}-${RUNNER_ARCH:?}" >> "$GITHUB_OUTPUT"
+              echo "GEM_HOME=$HOME/.kamal-gems" >> "$GITHUB_ENV"
+              echo "$HOME/.kamal-gems/bin" >> "$GITHUB_PATH"
+
+        - uses: actions/cache@v4
+          id: cache
+          with:
+              path: ~/.kamal-gems
+              key: ${{ steps.gems.outputs.key }}
+
+        - name: Install Kamal
+          if: steps.cache.outputs.cache-hit != 'true'
+          shell: bash
+          env:
+              KAMAL_VERSION: ${{ inputs.kamal-version }}
+          run: gem install kamal --version "$KAMAL_VERSION" --no-document
+
+        - name: Check Kamal
+          shell: bash
+          env:
+              KAMAL_VERSION: ${{ inputs.kamal-version }}
+          run: test "$(kamal version)" = "$KAMAL_VERSION"
