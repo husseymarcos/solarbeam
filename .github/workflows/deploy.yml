@@ -29,6 +29,10 @@ on:
                 description: Space-separated names in .kamal/secrets that may be left unset.
                 type: string
                 default: ''
+            prebuilt:
+                description: The image for this commit was already pushed by build.yml, so only deploy it.
+                type: boolean
+                default: false
 
 permissions:
     contents: read
@@ -47,14 +51,9 @@ jobs:
         steps:
             - uses: actions/checkout@v4
 
-            - uses: ruby/setup-ruby@v1
+            - uses: husseymarcos/solarbeam/.github/actions/install-kamal@main
               with:
-                  ruby-version: '3.4'
-
-            - name: Install Kamal
-              env:
-                  KAMAL_VERSION: ${{ inputs.kamal-version }}
-              run: gem install kamal --version "$KAMAL_VERSION" --no-document
+                  kamal-version: ${{ inputs.kamal-version }}
 
             - name: Connect to bulbasaur
               env:
@@ -80,6 +79,7 @@ jobs:
               env:
                   REPO_SECRETS: ${{ toJSON(secrets) }}
                   OPTIONAL_SECRETS: ${{ inputs.optional-secrets }}
+                  PREBUILT: ${{ inputs.prebuilt }}
                   # Logs in to GHCR on the runner and on bulbasaur. The app's
                   # image package must give this repo Write: packages this
                   # workflow creates get it automatically.
@@ -104,5 +104,9 @@ jobs:
                       exit 1
                   fi
 
-                  kamal deploy
+                  if [ "$PREBUILT" = true ]; then
+                      kamal deploy --skip-push
+                  else
+                      kamal deploy
+                  fi
                   echo "Deployed \`${GITHUB_SHA::7}\` to bulbasaur." >> "$GITHUB_STEP_SUMMARY"

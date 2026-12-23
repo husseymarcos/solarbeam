@@ -1,0 +1,53 @@
+# Solarbeam: build and push an app's image while its tests run.
+#
+# Optional. Call it from the app's CI next to the tests, and tell the deploy
+# job that the image is ready:
+#
+#   kamal-image:
+#       if: github.ref == 'refs/heads/main'
+#       permissions:
+#           contents: read
+#           packages: write
+#       uses: husseymarcos/solarbeam/.github/workflows/build.yml@main
+#
+#   deploy:
+#       needs: [test, kamal-image]
+#       ...
+#       uses: husseymarcos/solarbeam/.github/workflows/deploy.yml@main
+#       with:
+#           prebuilt: true
+#       secrets: inherit
+#
+# It gets none of the app's secrets. An app whose build needs some
+# (`builder.secrets`) must let the deploy job build instead.
+
+name: Solarbeam build
+
+on:
+    workflow_call:
+        inputs:
+            kamal-version:
+                description: Kamal gem version. Keep it the same as in deploy.yml.
+                type: string
+                default: 2.12.0
+
+permissions:
+    contents: read
+    packages: write
+
+jobs:
+    build:
+        name: Kamal build
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: husseymarcos/solarbeam/.github/actions/install-kamal@main
+              with:
+                  kamal-version: ${{ inputs.kamal-version }}
+
+            - name: Build and push the image
+              env:
+                  KAMAL_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+              run: kamal build push

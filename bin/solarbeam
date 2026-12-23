@@ -12,6 +12,8 @@ require "yaml"
 
 module Solarbeam
   WORKFLOW = "husseymarcos/solarbeam/.github/workflows/deploy.yml"
+  BUILD_WORKFLOW = "husseymarcos/solarbeam/.github/workflows/build.yml"
+  BUILD_JOB = "kamal-image"
   SERVER = "bulbasaur"
   SERVER_IP = "178.105.175.165"
   SERVER_HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE4Exz5SQoDpcKdfMNX/hatIOw/SgEGnsBNvUBrfZM/3"
@@ -167,7 +169,7 @@ module Solarbeam
       return false unless last_key && last_key.first == "jobs"
 
       indent = @text[/^jobs:[^\n]*\n(?:\s*(?:#[^\n]*)?\n)*( +)\S/, 1]
-      job = Templates.deploy_job(branch, needs: jobs.keys, indent: indent)
+      job = Templates.deploy_jobs(branch, needs: jobs.keys, indent: indent)
       text = @text.sub(/^(\s+cancel-in-progress:) true[ \t]*$/) { "#{Regexp.last_match(1)} #{CANCEL_PRS_ONLY}" }
       File.write(path, "#{text.rstrip}\n\n#{job}")
       true
@@ -175,16 +177,26 @@ module Solarbeam
   end
 
   module Templates
-    def self.deploy_job(branch, needs:, indent: "    ")
-      lines = ["deploy:"]
+    # With checks to wait for, the image builds next to them.
+    def self.deploy_jobs(branch, needs:, indent: "    ")
+      return job("deploy", branch, WORKFLOW, ["secrets: inherit"], indent: indent) if needs.empty?
+
+      build = job(BUILD_JOB, branch, BUILD_WORKFLOW, [], indent: indent)
+      deploy = job("deploy", branch, WORKFLOW, ["with:", "    prebuilt: true", "secrets: inherit"],
+                   needs: [*needs, BUILD_JOB], indent: indent)
+      "#{build}\n#{deploy}"
+    end
+
+    def self.job(name, branch, workflow, options, indent:, needs: [])
+      lines = ["#{name}:"]
       lines << "    needs: [#{needs.join(', ')}]" unless needs.empty?
       lines += [
         "    if: github.ref == 'refs/heads/#{branch}'",
         "    permissions:",
         "        contents: read",
         "        packages: write",
-        "    uses: #{WORKFLOW}@main",
-        "    secrets: inherit"
+        "    uses: #{workflow}@main",
+        *options.map { |line| "    #{line}" }
       ]
       lines.map { |line| "#{indent}#{line.gsub('    ', indent)}\n" }.join
     end
@@ -198,7 +210,7 @@ module Solarbeam
                 branches: [#{branch}]
 
         jobs:
-        #{deploy_job(branch, needs: []).chomp}
+        #{deploy_jobs(branch, needs: []).chomp}
       YAML
     end
 
@@ -224,8 +236,16 @@ module Solarbeam
             password:
                 - #{REGISTRY_SECRET}
 
+        # Runners start empty: reuse the layers of the previous build.
         builder:
             arch: amd64
+            cache:
+                type: registry
+                options: mode=max
+
+        # Workers start together, once the web container is healthy.
+        boot:
+            parallel_roles: true
       YAML
     end
 
@@ -327,7 +347,7 @@ module Solarbeam
       if ci&.add_deploy_job(branch)
         @report.ok("Added the deploy job to #{ci.path}, after #{ci.jobs.keys.join(', ')}")
       else
-        @report.todo("Add this job to the workflow that runs the tests:\n\n#{Templates.deploy_job(branch, needs: ['test'])}")
+        @report.todo("Add these jobs to the workflow that runs the tests:\n\n#{Templates.deploy_jobs(branch, needs: ['test'])}")
       end
     end
 

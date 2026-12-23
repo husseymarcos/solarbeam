@@ -18,3 +18,12 @@ jobs:
               with:
                   ruby-version: '3.4'
             - run: ruby test/solarbeam_test.rb
+
+    kamal:
+        name: Install Kamal
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: ./.github/actions/install-kamal
+              with:
+                  kamal-version: 2.12.0

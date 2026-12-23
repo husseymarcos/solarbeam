@@ -76,6 +76,12 @@ git add .github .kamal config && git commit -m "Deploy with Solarbeam" && git pu
 
     builder:
         arch: amd64
+        cache:
+            type: registry
+            options: mode=max
+
+    boot:
+        parallel_roles: true
     ```
 
 2. **`.kamal/secrets`.** Read every secret from the environment, the registry password included:
@@ -108,6 +114,19 @@ git add .github .kamal config && git commit -m "Deploy with Solarbeam" && git pu
         cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     ```
 
+    To save the time the tests take, build the image next to them. Add this job, then add `kamal-image` to the deploy job's `needs` and `with: { prebuilt: true }` to the job:
+
+    ```yaml
+    kamal-image:
+        if: github.ref == 'refs/heads/main'
+        permissions:
+            contents: read
+            packages: write
+        uses: husseymarcos/solarbeam/.github/workflows/build.yml@main
+    ```
+
+    `init` adds both jobs when the workflow already has checks.
+
 5. **DNS.** Point the app's domain at `178.105.175.165`. kamal-proxy gets the certificate on the first deploy.
 
 </details>
@@ -118,10 +137,13 @@ git add .github .kamal config && git commit -m "Deploy with Solarbeam" && git pu
 | --- | --- | --- |
 | `kamal-version` | `2.12.0` | Kamal gem version used for the deploy |
 | `optional-secrets` | none | Space-separated names in `.kamal/secrets` that may be left unset |
+| `prebuilt` | `false` | `build.yml` already pushed this commit's image, so only deploy it |
 
 ## Good to know
 
-- **One Kamal version for every app.** All the apps share bulbasaur's kamal-proxy, so bump `kamal-version` here rather than per app. The proxy is v0.9.2, and Kamal 2.12 is the newest version that accepts it. Kamal 2.13 needs v0.10.5, so before moving past 2.12, run `kamal proxy reboot` once from any app's checkout. Every app blips for a few seconds while the proxy restarts.
+- **One Kamal version for every app.** All the apps share bulbasaur's kamal-proxy, so bump `kamal-version` here, in both `deploy.yml` and `build.yml`, rather than per app. The proxy is v0.9.2, and Kamal 2.12 is the newest version that accepts it. Kamal 2.13 needs v0.10.5, so before moving past 2.12, run `kamal proxy reboot` once from any app's checkout. Every app blips for a few seconds while the proxy restarts.
+- **An image is not a deploy.** With `build.yml`, a commit that fails its tests still leaves an image in GHCR, tagged with its SHA and `latest`. It never reaches bulbasaur, because the deploy job waits for the tests and pulls by SHA.
+- **Build secrets.** `build.yml` gets none of the app's secrets. If `config/deploy.yml` has `builder.secrets`, leave `prebuilt` off and let the deploy job build.
 - **Missing secrets stop the deploy.** Every name `.kamal/secrets` defines needs a value unless `optional-secrets` lists it, so a blank key never reaches production.
 - **Image packages created outside Actions.** GHCR rejects the runner if the image was first pushed by hand, and GitHub has no API to grant access. Use a name nobody has pushed, such as `image: husseymarcos/myapp/app`: the deploy creates that package with the access it needs. `init` already does this.
 - **A stuck deploy lock.** If a run was cancelled mid-deploy, release Kamal's lock from a checkout of the app with `kamal lock release`.

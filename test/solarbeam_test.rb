@@ -94,6 +94,11 @@ class SolarbeamTest < Minitest::Test
     assert_equal ["myapp", "acme/myapp/app", ["bulbasaur"]], config.values_at("service", "image", "servers")
     assert_equal ["myapp.invalid", 8000], config["proxy"].values_at("host", "app_port")
     assert_equal %w[APP_KEY MAIL_KEY], config["env"]["secret"]
+    assert_equal({ "type" => "registry", "options" => "mode=max" }, config["builder"]["cache"])
+    assert_equal true, config["boot"]["parallel_roles"]
+    deploy = YAML.safe_load(read(".github/workflows/deploy.yml"))["jobs"]
+    assert_equal ["deploy"], deploy.keys, "with no checks to wait for, the deploy builds the image itself"
+    refute deploy["deploy"].key?("with")
     assert_equal "KAMAL_REGISTRY_PASSWORD=$KAMAL_REGISTRY_PASSWORD\nAPP_KEY=$APP_KEY\nMAIL_KEY=$MAIL_KEY\n", read(".kamal/secrets")
     assert_includes out, ".github/workflows/deploy.yml deploys with Solarbeam"
     assert_includes out, "1 left to fix", "only the unresolvable test domain should remain"
@@ -143,7 +148,10 @@ class SolarbeamTest < Minitest::Test
     init
 
     ci = YAML.safe_load(read(".github/workflows/ci.yml"))
-    assert_equal %w[lint test], ci["jobs"]["deploy"]["needs"]
+    assert_equal %w[lint test kamal-image], ci["jobs"]["deploy"]["needs"]
+    assert_equal true, ci["jobs"]["deploy"]["with"]["prebuilt"]
+    assert_equal ["#{Solarbeam::BUILD_WORKFLOW}@main", nil], ci["jobs"]["kamal-image"].values_at("uses", "needs")
+    assert_equal ci["jobs"]["deploy"].values_at("if", "permissions"), ci["jobs"]["kamal-image"].values_at("if", "permissions")
     assert_equal "write", ci["jobs"]["deploy"]["permissions"]["packages"]
     assert_equal "${{ github.event_name == 'pull_request' }}", ci["concurrency"]["cancel-in-progress"]
     refute_path_exists "#{@repo}/.github/workflows/deploy.yml"
@@ -155,7 +163,7 @@ class SolarbeamTest < Minitest::Test
     out, = init
 
     assert_equal text, read(".github/workflows/ci.yml")
-    assert_includes out, "Add this job"
+    assert_includes out, "Add these jobs"
   end
 
   def test_init_refuses_a_committed_env_file
@@ -235,5 +243,14 @@ class SolarbeamTest < Minitest::Test
 
     assert_includes workflow, "HostName #{Solarbeam::SERVER_IP}"
     assert_includes workflow, "#{Solarbeam::SERVER_IP} #{Solarbeam::SERVER_HOST_KEY}"
+  end
+
+  def test_build_and_deploy_use_the_same_kamal
+    versions = %w[build deploy].map do |name|
+      workflow = YAML.safe_load(File.read(File.expand_path("../.github/workflows/#{name}.yml", __dir__)))
+      workflow[true]["workflow_call"]["inputs"]["kamal-version"]["default"]
+    end
+
+    assert_equal 1, versions.uniq.size
   end
 end
