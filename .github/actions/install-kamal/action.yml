@@ -10,7 +10,6 @@ runs:
     using: composite
     steps:
         - uses: ruby/setup-ruby@v1
-          id: ruby
           with:
               ruby-version: '3.4'
 
@@ -20,9 +19,9 @@ runs:
           shell: bash
           env:
               KAMAL_VERSION: ${{ inputs.kamal-version }}
-              RUBY_VERSION: ${{ steps.ruby.outputs.ruby-version }}
           run: |
-              echo "key=kamal-$KAMAL_VERSION-$RUBY_VERSION-$ImageOS-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
+              ruby_version="$(ruby -e 'print RUBY_VERSION')"
+              echo "key=kamal-$KAMAL_VERSION-ruby-${ruby_version:?}-${ImageOS:?}-${RUNNER_ARCH:?}" >> "$GITHUB_OUTPUT"
               echo "GEM_HOME=$HOME/.kamal-gems" >> "$GITHUB_ENV"
               echo "$HOME/.kamal-gems/bin" >> "$GITHUB_PATH"
 
