@@ -11,7 +11,7 @@
 
 ---
 
-Solarbeam is one reusable GitHub Actions workflow that every app on bulbasaur calls once its tests pass. It installs Kamal, connects to bulbasaur, loads the app's secrets and runs `kamal deploy`. Kamal then builds the image on the runner, pushes it to GHCR and swaps the new container in behind kamal-proxy, which serves all the apps.
+Solarbeam is a reusable GitHub Actions workflow that every app on bulbasaur calls once its tests pass, plus an optional one that builds the image while they run. It installs Kamal, connects to bulbasaur, loads the app's secrets and runs `kamal deploy`. Kamal then builds the image on the runner if it is not built yet, pushes it to GHCR and swaps the new container in behind kamal-proxy, which serves all the apps.
 
 ## Let an agent do it
 
@@ -52,61 +52,16 @@ git add .github .kamal config && git commit -m "Deploy with Solarbeam" && git pu
 
 **Change a secret** with `gh secret set NAME`, since `init` never overwrites one. **Replace the SSH key** with `gh secret delete KAMAL_SSH_KEY && solarbeam init`, which also removes the old key from bulbasaur.
 
-<details>
-<summary>What <code>init</code> sets up, to do it by hand</summary>
+### What `init` sets up
 
-1. **`config/deploy.yml`.** Give the app its own `service`, `image` and `proxy.host`:
+`init` only writes what is missing, so its output is the reference: run it, then read or edit the files. Each part is there for a reason:
 
-    ```yaml
-    service: myapp
-    image: husseymarcos/myapp/app
-
-    servers:
-        - bulbasaur
-
-    proxy:
-        ssl: true
-        host: myapp.example.com
-
-    registry:
-        server: ghcr.io
-        username: husseymarcos
-        password:
-            - KAMAL_REGISTRY_PASSWORD
-
-    builder:
-        arch: amd64
-        cache:
-            type: registry
-            options: mode=max
-
-    boot:
-        parallel_roles: true
-    ```
-
-2. **`.kamal/secrets`.** Read every secret from the environment, the registry password included:
-
-    ```sh
-    KAMAL_REGISTRY_PASSWORD=$KAMAL_REGISTRY_PASSWORD
-    APP_KEY=$APP_KEY
-    ```
-
-3. **Repo secrets,** under Settings > Secrets and variables > Actions. Add `KAMAL_SSH_KEY`, the bulbasaur deploy key, and every other name in `.kamal/secrets`. Skip `KAMAL_REGISTRY_PASSWORD`: Solarbeam fills it with the run's `GITHUB_TOKEN`. To load them all from a dotenv file, run `gh secret set -f .env.production`.
-
-4. **A deploy job** in the CI workflow that runs the tests:
-
-    ```yaml
-    deploy:
-        needs: [test]
-        if: github.ref == 'refs/heads/main'
-        permissions:
-            contents: read
-            packages: write
-        uses: husseymarcos/solarbeam/.github/workflows/deploy.yml@main
-        secrets: inherit
-    ```
-
-    That workflow must not cancel runs on `main`, because a deploy killed halfway leaves Kamal's lock on bulbasaur. Cancel only pull request runs:
+- **`config/deploy.yml`** lists `bulbasaur` as the only server, because runners know no other name, and reads the registry password from `KAMAL_REGISTRY_PASSWORD`. `app_port` comes from the Dockerfile's `EXPOSE`, and `env.secret` lists each secret the container gets.
+- **`.kamal/secrets`** reads every secret from the environment (`APP_KEY=$APP_KEY`), because a runner has no `.env` files.
+- **Repo secrets:** `KAMAL_SSH_KEY` and every name in `.kamal/secrets` except `KAMAL_REGISTRY_PASSWORD`, which Solarbeam fills with the run's `GITHUB_TOKEN`. Names must be in capitals, as GitHub stores them.
+- **The deploy job** goes in the CI workflow and waits for every job that runs on `main`. It skips the ones that only run on pull requests: GitHub would skip the deploy along with them.
+- **The `kamal-image` job** builds the image next to the tests, to save the time they take. The deploy job then has `prebuilt: true`. `init` leaves both out when the build needs the app's secrets.
+- **`concurrency`** in that workflow must never cancel a run on `main`, because a deploy killed halfway leaves Kamal's lock on bulbasaur. Pull requests need a group of their own too: in a shared one, the newer run cancels the deploy.
 
     ```yaml
     concurrency:
@@ -114,22 +69,9 @@ git add .github .kamal config && git commit -m "Deploy with Solarbeam" && git pu
         cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     ```
 
-    To save the time the tests take, build the image next to them. Add this job, then add `kamal-image` to the deploy job's `needs` and `with: { prebuilt: true }` to the job:
+- **DNS:** point the app's domain at `178.105.175.165` yourself. kamal-proxy gets the certificate on the first deploy.
 
-    ```yaml
-    kamal-image:
-        if: github.ref == 'refs/heads/main'
-        permissions:
-            contents: read
-            packages: write
-        uses: husseymarcos/solarbeam/.github/workflows/build.yml@main
-    ```
-
-    `init` adds both jobs when the workflow already has checks.
-
-5. **DNS.** Point the app's domain at `178.105.175.165`. kamal-proxy gets the certificate on the first deploy.
-
-</details>
+When `init` cannot extend the CI workflow safely, it prints the jobs for you to add. `doctor` checks them by the same rules.
 
 ## Inputs
 
@@ -141,7 +83,7 @@ git add .github .kamal config && git commit -m "Deploy with Solarbeam" && git pu
 
 ## Good to know
 
-- **One Kamal version for every app.** All the apps share bulbasaur's kamal-proxy, so bump `kamal-version` here, in both `deploy.yml` and `build.yml`, rather than per app. The proxy is v0.9.2, and Kamal 2.12 is the newest version that accepts it. Kamal 2.13 needs v0.10.5, so before moving past 2.12, run `kamal proxy reboot` once from any app's checkout. Every app blips for a few seconds while the proxy restarts.
+- **One Kamal version for every app.** All the apps share bulbasaur's kamal-proxy, so bump `kamal-version` here, in `deploy.yml`, `build.yml` and `ci.yml`, rather than per app. The proxy is v0.9.2, and Kamal 2.12 is the newest version that accepts it. Kamal 2.13 needs v0.10.5, so before moving past 2.12, run `kamal proxy reboot` once from any app's checkout. Every app blips for a few seconds while the proxy restarts.
 - **An image is not a deploy.** With `build.yml`, a commit that fails its tests still leaves an image in GHCR, tagged with its SHA and `latest`. It never reaches bulbasaur, because the deploy job waits for the tests and pulls by SHA.
 - **Build secrets.** `build.yml` gets none of the app's secrets. If `config/deploy.yml` has `builder.secrets`, leave `prebuilt` off and let the deploy job build.
 - **Missing secrets stop the deploy.** Every name `.kamal/secrets` defines needs a value unless `optional-secrets` lists it, so a blank key never reaches production.

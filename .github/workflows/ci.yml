@@ -27,3 +27,22 @@ jobs:
             - uses: ./.github/actions/install-kamal
               with:
                   kamal-version: 2.12.0
+
+    # Apps get the action from main, so run this branch's copy before they do.
+    deploy:
+        name: Deploy action
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - name: Stand in for Kamal and an app
+              run: |
+                  mkdir -p .kamal "$RUNNER_TEMP/bin"
+                  printf '%s\n' 'KAMAL_REGISTRY_PASSWORD=$KAMAL_REGISTRY_PASSWORD' 'APP_KEY=$APP_KEY' > .kamal/secrets
+                  printf '%s\n' '#!/bin/sh' 'echo "$* $APP_KEY ${KAMAL_REGISTRY_PASSWORD:+token}" > "$RUNNER_TEMP/ran"' > "$RUNNER_TEMP/bin/kamal"
+                  chmod +x "$RUNNER_TEMP/bin/kamal"
+                  echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+            - uses: ./.github/actions/deploy
+              with:
+                  secrets: '{"KAMAL_SSH_KEY": "key", "APP_KEY": "value"}'
+                  prebuilt: true
+            - run: test "$(cat "$RUNNER_TEMP/ran")" = "deploy --skip-push value token"

@@ -1,0 +1,28 @@
+name: Deploy with Kamal
+description: Connects to bulbasaur, loads the app's secrets and runs kamal deploy. The logic is in deploy.sh, where the tests can run it.
+
+inputs:
+    secrets:
+        description: Every secret of the repo, as toJSON(secrets).
+        required: true
+    optional-secrets:
+        description: Space-separated names in .kamal/secrets that may be left unset.
+        default: ''
+    prebuilt:
+        description: The image for this commit was already pushed, so only deploy it.
+        default: 'false'
+
+runs:
+    using: composite
+    steps:
+        - name: Deploy
+          shell: bash
+          env:
+              REPO_SECRETS: ${{ inputs.secrets }}
+              OPTIONAL_SECRETS: ${{ inputs.optional-secrets }}
+              PREBUILT: ${{ inputs.prebuilt }}
+              # Logs in to GHCR on the runner and on bulbasaur. The app's
+              # image package must give this repo Write: packages the deploy
+              # creates get it automatically.
+              KAMAL_REGISTRY_PASSWORD: ${{ github.token }}
+          run: bash "$GITHUB_ACTION_PATH/deploy.sh"
