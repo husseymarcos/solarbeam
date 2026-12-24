@@ -43,10 +43,10 @@ Done when you can name the domain, port, storage path, process roles and every s
 
 Add whatever is missing:
 
-- A Dockerfile that builds for amd64 and has `EXPOSE`.
+- A Dockerfile that builds for amd64 and has `EXPOSE`. Keep builds fast under `mode=max` caching: add a `.dockerignore` (`.git`, `node_modules`, `storage`, `*_test.go`), copy only frontend files before running `npm run build` so backend-only commits reuse that layer, and remove compiler caches (such as `rm -rf /root/.cache/go-build`) in the final app-compile `RUN` so they are not exported every commit.
 - `/up` answering 200 without login.
 - Migrations that run when the web role starts, and only there.
-- A CI workflow that runs the repo's own tests and linters on pull requests and on pushes to the default branch. Add it before `init`, which hangs the deploy job off it.
+- A CI workflow that runs the repo's own tests and linters on pull requests (and on pushes to the default branch, unless branch protection already requires PR checks — in which case a `cd.yml` triggered only on `push` to the default branch avoids re-running tests and the `kamal-image` -> `deploy` job handoff). Add it before `init`, which hangs the deploy job off it.
 
 Done when the image builds and its container answers 200 at `/up` locally. If Docker is unavailable here, say so in the report and let the first deploy prove it.
 

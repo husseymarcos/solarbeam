@@ -56,6 +56,9 @@ jobs:
               with:
                   kamal-version: ${{ inputs.kamal-version }}
 
+            - if: ${{ !inputs.prebuilt }}
+              uses: crazy-max/ghaction-github-runtime@v4
+
             - uses: husseymarcos/solarbeam/.github/actions/deploy@main
               with:
                   secrets: ${{ toJSON(secrets) }}

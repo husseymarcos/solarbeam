@@ -47,6 +47,8 @@ jobs:
               with:
                   kamal-version: ${{ inputs.kamal-version }}
 
+            - uses: crazy-max/ghaction-github-runtime@v4
+
             - name: Build and push the image
               env:
                   KAMAL_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
