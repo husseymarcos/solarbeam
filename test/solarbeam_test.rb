@@ -92,12 +92,26 @@ class SolarbeamTest < Minitest::Test
   def test_init_writes_a_deployable_setup
     out, = init
 
-    config = YAML.safe_load(read("config/deploy.yml"))
+    raw = read("config/deploy.yml")
+    prev = ENV["GITHUB_ACTIONS"]
+    ENV.delete("GITHUB_ACTIONS")
+    config = YAML.safe_load(ERB.new(raw, trim_mode: "-").result)
     assert_equal ["myapp", "acme/myapp/app", ["bulbasaur"]], config.values_at("service", "image", "servers")
     assert_equal ["myapp.invalid", 8000], config["proxy"].values_at("host", "app_port")
     assert_equal %w[APP_KEY MAIL_KEY], config["env"]["secret"]
-    assert_equal({ "type" => "registry", "options" => "mode=max" }, config["builder"]["cache"])
+    assert_equal({ "type" => "registry", "options" => "mode=max,compression=zstd" }, config["builder"]["cache"])
     assert_equal true, config["boot"]["parallel_roles"]
+
+    ENV["GITHUB_ACTIONS"] = "true"
+    gha_config = YAML.safe_load(ERB.new(raw, trim_mode: "-").result)
+    assert_equal({ "type" => "gha", "options" => "mode=max" }, gha_config["builder"]["cache"])
+  ensure
+    ENV["GITHUB_ACTIONS"] = prev
+  end
+
+  def test_init_writes_workflow_and_secrets_with_no_checks
+    out, = init
+
     deploy = YAML.safe_load(read(".github/workflows/deploy.yml"))["jobs"]
     assert_equal ["deploy"], deploy.keys, "with no checks to wait for, the deploy builds the image itself"
     refute deploy["deploy"].key?("with")
@@ -266,7 +280,7 @@ class SolarbeamTest < Minitest::Test
     put ".kamal/secrets", "KAMAL_REGISTRY_PASSWORD=$KAMAL_REGISTRY_PASSWORD\nAPP_KEY=$APP_KEY\n"
     init
 
-    assert_equal ["APP_KEY"], YAML.safe_load(read("config/deploy.yml"))["env"]["secret"]
+    assert_equal ["APP_KEY"], YAML.safe_load(ERB.new(read("config/deploy.yml"), trim_mode: "-").result)["env"]["secret"]
   end
 
   def test_init_loads_a_secret_of_several_lines_whole
@@ -480,5 +494,14 @@ class SolarbeamTest < Minitest::Test
     versions += github("workflows/ci.yml")["jobs"]["kamal"]["steps"].filter_map { |step| step.dig("with", "kamal-version") }
 
     assert_equal [3, 1], [versions.size, versions.uniq.size]
+  end
+
+  def test_build_workflows_expose_the_github_actions_cache_runtime
+    build_steps = github("workflows/build.yml")["jobs"]["build"]["steps"]
+    deploy_steps = github("workflows/deploy.yml")["jobs"]["deploy"]["steps"]
+
+    assert build_steps.any? { |step| step["uses"] == "crazy-max/ghaction-github-runtime@v4" }
+    runtime = deploy_steps.find { |step| step["uses"] == "crazy-max/ghaction-github-runtime@v4" }
+    assert_equal "${{ !inputs.prebuilt }}", runtime&.fetch("if", nil)
   end
 end

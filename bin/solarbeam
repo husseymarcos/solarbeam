@@ -123,11 +123,12 @@ module Solarbeam
                 - #{REGISTRY_SECRET}
 
         # Runners start empty: reuse the layers of the previous build.
+        # GitHub Actions uses its own datacenter-local cache; local deploys use GHCR.
         builder:
             arch: amd64
             cache:
-                type: registry
-                options: mode=max
+                type: <%= ENV["GITHUB_ACTIONS"] && "gha" || "registry" %>
+                options: <%= ENV["GITHUB_ACTIONS"] && "mode=max" || "mode=max,compression=zstd" %>
 
         # Workers start together, once the web container is healthy.
         boot:

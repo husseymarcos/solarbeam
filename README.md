@@ -56,10 +56,10 @@ git add .github .kamal config && git commit -m "Deploy with Solarbeam" && git pu
 
 `init` only writes what is missing, so its output is the reference: run it, then read or edit the files. Each part is there for a reason:
 
-- **`config/deploy.yml`** lists `bulbasaur` as the only server, because runners know no other name, and reads the registry password from `KAMAL_REGISTRY_PASSWORD`. `app_port` comes from the Dockerfile's `EXPOSE`, and `env.secret` lists each secret the container gets.
+- **`config/deploy.yml`** lists `bulbasaur` as the only server, because runners know no other name, and reads the registry password from `KAMAL_REGISTRY_PASSWORD`. `app_port` comes from the Dockerfile's `EXPOSE`, `env.secret` lists each secret the container gets, and `builder.cache` uses GitHub Actions' datacenter-local cache (`type: gha`) in CI with a `zstd`-compressed GHCR fallback for local deploys.
 - **`.kamal/secrets`** reads every secret from the environment (`APP_KEY=$APP_KEY`), because a runner has no `.env` files.
 - **Repo secrets:** `KAMAL_SSH_KEY` and every name in `.kamal/secrets` except `KAMAL_REGISTRY_PASSWORD`, which Solarbeam fills with the run's `GITHUB_TOKEN`. Names must be in capitals, as GitHub stores them.
-- **The deploy job** goes in the CI workflow and waits for every job that runs on `main`. It skips the ones that only run on pull requests: GitHub would skip the deploy along with them.
+- **The deploy job** goes in the CI workflow and waits for every job that runs on `main`. It skips the ones that only run on pull requests: GitHub would skip the deploy along with them. If branch protection already requires PR checks, you can keep CI on `pull_request` only and run a single `deploy.yml` job on `push` to `main` (skipping both duplicate test runs and the `kamal-image` -> `deploy` job handoff).
 - **The `kamal-image` job** builds the image next to the tests, to save the time they take. The deploy job then has `prebuilt: true`. `init` leaves both out when the build needs the app's secrets.
 - **`concurrency`** in that workflow must never cancel a run on `main`, because a deploy killed halfway leaves Kamal's lock on bulbasaur. Pull requests need a group of their own too: in a shared one, the newer run cancels the deploy.
 
