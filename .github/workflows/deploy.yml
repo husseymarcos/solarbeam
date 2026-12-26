@@ -8,6 +8,7 @@
 #       permissions:
 #           contents: read
 #           packages: write
+#           id-token: write
 #       uses: husseymarcos/solarbeam/.github/workflows/deploy.yml@main
 #       secrets: inherit
 #
@@ -33,10 +34,22 @@ on:
                 description: The image for this commit was already pushed by build.yml, so only deploy it.
                 type: boolean
                 default: false
+            # The federated identity the runner exchanges its OIDC token for.
+            # Neither value is a secret: Tailscale locks the identity to this
+            # workflow (job_workflow_ref) and to the tag:ci tag.
+            tailscale-client-id:
+                description: Tailscale federated identity client ID for joining the tailnet.
+                type: string
+                default: TrsyCL9XE211CNTRL-kBJRc59hYh11CNTRL
+            tailscale-audience:
+                description: Audience for the runner's OIDC token when joining the tailnet.
+                type: string
+                default: api.tailscale.com/TrsyCL9XE211CNTRL-kBJRc59hYh11CNTRL
 
 permissions:
     contents: read
     packages: write
+    id-token: write
 
 jobs:
     deploy:
@@ -51,6 +64,17 @@ jobs:
             cancel-in-progress: false
         steps:
             - uses: actions/checkout@v4
+
+            # The runner joins bulbasaur's tailnet as a short-lived tag:ci
+            # node, authenticated by this run's OIDC identity. Kamal then
+            # reaches bulbasaur over Tailscale SSH: no stored key anywhere.
+            - name: Connect to the tailnet
+              uses: tailscale/github-action@v4
+              with:
+                  oauth-client-id: ${{ inputs.tailscale-client-id }}
+                  audience: ${{ inputs.tailscale-audience }}
+                  tags: tag:ci
+                  ping: bulbasaur.tailc03732.ts.net
 
             - uses: husseymarcos/solarbeam/.github/actions/install-kamal@main
               with:

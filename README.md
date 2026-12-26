@@ -11,7 +11,7 @@
 
 ---
 
-Solarbeam is a reusable GitHub Actions workflow that every app on bulbasaur calls once its tests pass, plus an optional one that builds the image while they run. It installs Kamal, connects to bulbasaur, loads the app's secrets and runs `kamal deploy`. Kamal then builds the image on the runner if it is not built yet, pushes it to GHCR and swaps the new container in behind kamal-proxy, which serves all the apps.
+Solarbeam is a reusable GitHub Actions workflow that every app on bulbasaur calls once its tests pass, plus an optional one that builds the image while they run. It installs Kamal, joins bulbasaur's tailnet with the run's short-lived OIDC identity, loads the app's secrets and runs `kamal deploy` over Tailscale SSH. Kamal then builds the image on the runner if it is not built yet, pushes it to GHCR and swaps the new container in behind kamal-proxy, which serves all the apps.
 
 ## Let an agent do it
 
@@ -28,7 +28,7 @@ Then, in any app, tell the agent **"set up CI/CD with Solarbeam"**. It sets ever
 
 ## Add an app yourself
 
-Install the CLI once. It needs Ruby, a logged-in [`gh`](https://cli.github.com) and `ssh bulbasaur` working:
+Install the CLI once. It needs Ruby and a logged-in [`gh`](https://cli.github.com):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/husseymarcos/solarbeam/main/bin/solarbeam -o ~/.local/bin/solarbeam
@@ -44,13 +44,13 @@ git add .github .kamal config && git commit -m "Deploy with Solarbeam" && git pu
 
 **Before pushing, add `volumes` to `config/deploy.yml` if the app keeps SQLite or uploads.** Without it every deploy starts with empty storage. `doctor` warns when it notices.
 
-`init` writes `config/deploy.yml`, `.kamal/secrets` and the deploy job, loads the secrets into the repo, and gives it its own SSH key for bulbasaur. The private key goes straight to GitHub and is not kept on your machine. Files and secrets that already exist are left alone, so it is safe to run again.
+`init` writes `config/deploy.yml`, `.kamal/secrets` and the deploy job, and loads the secrets into the repo. There is no SSH key to create: the deploy job authenticates to the tailnet with its short-lived OIDC identity, which is why it carries `id-token: write`. Files and secrets that already exist are left alone, so it is safe to run again.
 
 `solarbeam doctor` checks the setup, DNS included, and says what is missing. `init` ends with it.
 
 **Skip DNS too.** Point a wildcard such as `*.apps.example.com` at `178.105.175.165` and export `SOLARBEAM_DOMAIN=apps.example.com`. Every app then gets `<repo>.apps.example.com` without `--domain`.
 
-**Change a secret** with `gh secret set NAME`, since `init` never overwrites one. **Replace the SSH key** with `gh secret delete KAMAL_SSH_KEY && solarbeam init`, which also removes the old key from bulbasaur.
+**Change a secret** with `gh secret set NAME`, since `init` never overwrites one. **Still have a `KAMAL_SSH_KEY` secret** from before the move to Tailscale? It is no longer used: delete it with `gh secret delete KAMAL_SSH_KEY`. `doctor` reminds you while it is there.
 
 ### What `init` sets up
 
@@ -58,8 +58,8 @@ git add .github .kamal config && git commit -m "Deploy with Solarbeam" && git pu
 
 - **`config/deploy.yml`** lists `bulbasaur` as the only server, because runners know no other name, and reads the registry password from `KAMAL_REGISTRY_PASSWORD`. `app_port` comes from the Dockerfile's `EXPOSE`, `env.secret` lists each secret the container gets, and `builder.cache` uses GitHub Actions' datacenter-local cache (`type: gha`) in CI with a `zstd`-compressed GHCR fallback for local deploys.
 - **`.kamal/secrets`** reads every secret from the environment (`APP_KEY=$APP_KEY`), because a runner has no `.env` files.
-- **Repo secrets:** `KAMAL_SSH_KEY` and every name in `.kamal/secrets` except `KAMAL_REGISTRY_PASSWORD`, which Solarbeam fills with the run's `GITHUB_TOKEN`. Names must be in capitals, as GitHub stores them.
-- **The deploy job** goes in the CI workflow and waits for every job that runs on `main`. It skips the ones that only run on pull requests: GitHub would skip the deploy along with them. If branch protection already requires PR checks, you can keep CI on `pull_request` only and run a single `deploy.yml` job on `push` to `main` (skipping both duplicate test runs and the `kamal-image` -> `deploy` job handoff).
+- **Repo secrets:** every name in `.kamal/secrets` except `KAMAL_REGISTRY_PASSWORD`, which Solarbeam fills with the run's `GITHUB_TOKEN`. Names must be in capitals, as GitHub stores them.
+- **The deploy job** goes in the CI workflow and waits for every job that runs on `main`. It carries `packages: write` and `id-token: write`: the first pushes the image, the second lets the runner join the tailnet. It skips the ones that only run on pull requests: GitHub would skip the deploy along with them. If branch protection already requires PR checks, you can keep CI on `pull_request` only and run a single `deploy.yml` job on `push` to `main` (skipping both duplicate test runs and the `kamal-image` -> `deploy` job handoff).
 - **The `kamal-image` job** builds the image next to the tests, to save the time they take. The deploy job then has `prebuilt: true`. `init` leaves both out when the build needs the app's secrets.
 - **`concurrency`** in that workflow must never cancel a run on `main`, because a deploy killed halfway leaves Kamal's lock on bulbasaur. Pull requests need a group of their own too: in a shared one, the newer run cancels the deploy.
 
@@ -80,6 +80,8 @@ When `init` cannot extend the CI workflow safely, it prints the jobs for you to 
 | `kamal-version` | `2.12.0` | Kamal gem version used for the deploy |
 | `optional-secrets` | none | Space-separated names in `.kamal/secrets` that may be left unset |
 | `prebuilt` | `false` | `build.yml` already pushed this commit's image, so only deploy it |
+| `tailscale-client-id` | (see `deploy.yml`) | Tailscale federated identity client ID. Not a secret |
+| `tailscale-audience` | (see `deploy.yml`) | Audience for the runner's OIDC token when joining the tailnet. Not a secret |
 
 ## Good to know
 
@@ -89,4 +91,4 @@ When `init` cannot extend the CI workflow safely, it prints the jobs for you to 
 - **Missing secrets stop the deploy.** Every name `.kamal/secrets` defines needs a value unless `optional-secrets` lists it, so a blank key never reaches production.
 - **Image packages created outside Actions.** GHCR rejects the runner if the image was first pushed by hand, and GitHub has no API to grant access. Use a name nobody has pushed, such as `image: husseymarcos/myapp/app`: the deploy creates that package with the access it needs. `init` already does this.
 - **A stuck deploy lock.** If a run was cancelled mid-deploy, release Kamal's lock from a checkout of the app with `kamal lock release`.
-- **`KAMAL_SSH_KEY` is root on bulbasaur.** Any workflow in a repo that holds it can run anything on the server. `init` labels each key `solarbeam:<owner>/<repo>` in bulbasaur's `authorized_keys`; delete that line to cut one repo off.
+- **No SSH key is stored anywhere.** The deploy job joins the tailnet as an ephemeral `tag:ci` node through workload identity federation, locked in Tailscale to this workflow (`job_workflow_ref`) on `main`, then SSHes to bulbasaur (`tag:server`) as root over Tailscale SSH. The one-time tailnet setup behind it: tags `tag:ci` and `tag:server` (the latter on bulbasaur), an SSH rule `tag:ci -> tag:server` as root with check mode off, and a federated identity for the GitHub issuer with the Auth Keys Write scope limited to `tag:ci`. To cut deploys off, delete that SSH rule or the identity. Regular SSH to bulbasaur's public IP keeps working as a way in if Tailscale is down.
