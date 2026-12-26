@@ -3,12 +3,6 @@
 # REPO_SECRETS, OPTIONAL_SECRETS, PREBUILT and KAMAL_REGISTRY_PASSWORD.
 set -euo pipefail
 
-ssh_key="$(jq -r '.KAMAL_SSH_KEY // empty' <<< "$REPO_SECRETS")"
-if [ -z "$ssh_key" ]; then
-    echo "::error::This repo has no KAMAL_SSH_KEY secret. See the Solarbeam README."
-    exit 1
-fi
-
 # Each repo secret becomes an environment variable, which .kamal/secrets reads
 # (APP_KEY=$APP_KEY).
 exports="$(jq -r 'to_entries[]
@@ -32,17 +26,15 @@ if [ -n "$missing" ]; then
     exit 1
 fi
 
+# The runner is on the tailnet (see deploy.yml), so Tailscale SSH
+# authenticates by node identity: there is no key file to offer or store.
 install -d -m 700 ~/.ssh
-(umask 077 && printf '%s\n' "$ssh_key" > ~/.ssh/bulbasaur)
-unset ssh_key
 cat >> ~/.ssh/config <<'EOF'
 Host bulbasaur
-    HostName 178.105.175.165
+    HostName bulbasaur.tailc03732.ts.net
     User root
-    IdentityFile ~/.ssh/bulbasaur
-    IdentitiesOnly yes
 EOF
-echo '178.105.175.165 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE4Exz5SQoDpcKdfMNX/hatIOw/SgEGnsBNvUBrfZM/3' >> ~/.ssh/known_hosts
+echo 'bulbasaur.tailc03732.ts.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE4Exz5SQoDpcKdfMNX/hatIOw/SgEGnsBNvUBrfZM/3' >> ~/.ssh/known_hosts
 
 if [ "$PREBUILT" = true ]; then
     kamal deploy --skip-push

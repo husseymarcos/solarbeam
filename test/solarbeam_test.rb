@@ -21,12 +21,6 @@ class SolarbeamTest < Minitest::Test
       "run list") ;;
     esac
   SH
-  SSH = <<~'SH'
-    #!/bin/sh
-    for last; do :; done
-    [ -z "$SSH_FAILS" ] || { echo "Permission denied" >&2; exit 255; }
-    [ "$last" = true ] || HOME="$FAKE/server" sh -c "$last"
-  SH
   CI = <<~YAML
     name: CI
     on:
@@ -48,8 +42,8 @@ class SolarbeamTest < Minitest::Test
     @root = Dir.mktmpdir
     @repo = File.join(@root, "repo")
     @fake = File.join(@root, "fake")
-    FileUtils.mkdir_p([@repo, "#{@fake}/bin", "#{@fake}/secrets", "#{@fake}/server/.ssh"])
-    { "gh" => GH, "ssh" => SSH }.each do |name, script|
+    FileUtils.mkdir_p([@repo, "#{@fake}/bin", "#{@fake}/secrets"])
+    { "gh" => GH }.each do |name, script|
       File.write("#{@fake}/bin/#{name}", script)
       File.chmod(0o755, "#{@fake}/bin/#{name}")
     end
@@ -73,10 +67,6 @@ class SolarbeamTest < Minitest::Test
 
   def secret(name)
     File.read("#{@fake}/secrets/#{name}")
-  end
-
-  def authorized_keys
-    "#{@fake}/server/.ssh/authorized_keys"
   end
 
   def solarbeam(*args, env: {})
@@ -125,38 +115,25 @@ class SolarbeamTest < Minitest::Test
 
     assert_equal "base64:a=b", secret("APP_KEY")
     assert_equal "re_123", secret("MAIL_KEY")
-    assert_includes secret("KAMAL_SSH_KEY"), "OPENSSH PRIVATE KEY"
+    refute_path_exists "#{@fake}/secrets/KAMAL_SSH_KEY"
     refute_match(/base64:a=b|re_123|PRIVATE KEY/, out)
   end
 
-  def test_init_authorizes_one_key_and_keeps_the_others
-    File.write(authorized_keys, "ssh-ed25519 AAAA me\nssh-ed25519 BBBB solarbeam:acme/myapp\nssh-ed25519 CCCC solarbeam:acme/other")
+  def test_doctor_notes_a_leftover_ssh_key_secret
     init
+    File.write("#{@fake}/secrets/KAMAL_SSH_KEY", "old")
+    out, = solarbeam("doctor")
 
-    lines = File.readlines(authorized_keys, chomp: true)
-    assert_equal ["ssh-ed25519 AAAA me", "ssh-ed25519 CCCC solarbeam:acme/other"], lines.first(2)
-    assert_equal 3, lines.size
-    assert_match(/ solarbeam:acme\/myapp\z/, lines.last)
-    assert_equal ["authorized_keys"], Dir.children(File.dirname(authorized_keys))
-  end
-
-  def test_init_stores_no_key_when_the_server_refuses
-    out, ok = init(env: { "SSH_FAILS" => "1" })
-
-    refute ok
-    assert_includes out, "Permission denied"
-    refute_path_exists "#{@fake}/secrets/KAMAL_SSH_KEY"
+    assert_includes out, "KAMAL_SSH_KEY is still set but no longer used"
   end
 
   def test_init_twice_changes_nothing
     put ".github/workflows/ci.yml", CI
     init
-    before = [read("config/deploy.yml"), read(".kamal/secrets"), read(".github/workflows/ci.yml"),
-              secret("KAMAL_SSH_KEY"), File.read(authorized_keys)]
+    before = [read("config/deploy.yml"), read(".kamal/secrets"), read(".github/workflows/ci.yml")]
     init
 
-    assert_equal before, [read("config/deploy.yml"), read(".kamal/secrets"), read(".github/workflows/ci.yml"),
-                          secret("KAMAL_SSH_KEY"), File.read(authorized_keys)]
+    assert_equal before, [read("config/deploy.yml"), read(".kamal/secrets"), read(".github/workflows/ci.yml")]
   end
 
   def test_init_adds_the_deploy_job_after_the_existing_checks
@@ -169,6 +146,7 @@ class SolarbeamTest < Minitest::Test
     assert_equal ["#{Solarbeam::Workflow::BUILD}@main", nil], ci["jobs"]["kamal-image"].values_at("uses", "needs")
     assert_equal ci["jobs"]["deploy"].values_at("if", "permissions"), ci["jobs"]["kamal-image"].values_at("if", "permissions")
     assert_equal "write", ci["jobs"]["deploy"]["permissions"]["packages"]
+    assert_equal "write", ci["jobs"]["deploy"]["permissions"]["id-token"]
     assert_equal "${{ github.event_name == 'pull_request' }}", ci["concurrency"]["cancel-in-progress"]
     assert_equal "ci-${{ github.ref }}", ci["concurrency"]["group"], "a pull request must not cancel a deploy"
     refute_path_exists "#{@repo}/.github/workflows/deploy.yml"
@@ -238,9 +216,9 @@ class SolarbeamTest < Minitest::Test
     out, ok = solarbeam("doctor")
 
     refute ok
-    ["not 100.95.17.80", "registry.password", "myapp.invalid must point", "secrets: inherit", "packages: write",
+    ["not 100.95.17.80", "registry.password", "myapp.invalid must point", "secrets: inherit", "packages: write", "id-token: write",
      "cancel-in-progress", "must define KAMAL_REGISTRY_PASSWORD", "GHCR_TOKEN from a file",
-     "Missing repo secrets: GHCR_TOKEN, KAMAL_SSH_KEY", "image: acme/myapp/app"].each { |problem| assert_includes out, problem }
+     "Missing repo secrets: GHCR_TOKEN", "image: acme/myapp/app"].each { |problem| assert_includes out, problem }
   end
 
   def test_doctor_accepts_a_file_as_the_fallback_for_the_environment
@@ -288,7 +266,7 @@ class SolarbeamTest < Minitest::Test
     init
 
     assert_equal "-----BEGIN KEY-----\nMIIEabc==\n-----END KEY-----", secret("PEM")
-    assert_equal %w[KAMAL_SSH_KEY LAST PEM], Dir.children("#{@fake}/secrets").sort
+    assert_equal %w[LAST PEM], Dir.children("#{@fake}/secrets").sort
   end
 
   def test_init_refuses_names_github_would_change
@@ -446,10 +424,9 @@ class SolarbeamTest < Minitest::Test
     assert_includes env, "KAMAL_REGISTRY_PASSWORD=token\n"
     refute_match(/KAMAL_SSH_KEY|REPO_SECRETS|private\nkey/, env)
     ssh = "#{@fake}/runner/.ssh"
-    assert_equal "private\nkey\n", File.read("#{ssh}/bulbasaur")
-    assert_equal 0o600, File.stat("#{ssh}/bulbasaur").mode & 0o777
-    assert_includes File.read("#{ssh}/config"), "HostName #{Solarbeam::SERVER_IP}\n"
-    assert_equal "#{Solarbeam::SERVER_IP} #{Solarbeam::SERVER_HOST_KEY}\n", File.read("#{ssh}/known_hosts")
+    refute_path_exists "#{ssh}/bulbasaur"
+    assert_includes File.read("#{ssh}/config"), "HostName bulbasaur.tailc03732.ts.net\n"
+    assert_equal "bulbasaur.tailc03732.ts.net #{Solarbeam::SERVER_HOST_KEY}\n", File.read("#{ssh}/known_hosts")
     assert_includes File.read("#{@fake}/summary"), "0123456"
 
     out, = deploy(secrets, optional: "EMPTY", prebuilt: "true")
@@ -468,11 +445,12 @@ class SolarbeamTest < Minitest::Test
     assert_includes solarbeam("doctor").first, "Missing repo secrets: A, D\n"
   end
 
-  def test_the_runner_stops_without_an_ssh_key
+  def test_the_runner_deploys_without_an_ssh_key
+    put ".kamal/secrets", "A=$A\nKAMAL_REGISTRY_PASSWORD=$KAMAL_REGISTRY_PASSWORD\n"
     out, ok = deploy({ "A" => "x" })
 
-    refute ok
-    assert_includes out, "no KAMAL_SSH_KEY"
+    assert ok, out
+    assert_equal "kamal deploy\n", out
   end
 
   def github(path)
@@ -485,6 +463,22 @@ class SolarbeamTest < Minitest::Test
 
     assert_equal Solarbeam::Doctor::DEPLOY_JOB, job["name"], "doctor finds past deploys by it"
     assert_equal github("actions/deploy/action.yml")["inputs"].keys, step["with"].keys
+  end
+
+  def test_the_deploy_joins_the_tailnet_with_oidc
+    deploy = github("workflows/deploy.yml")
+    assert_equal "write", deploy["permissions"]["id-token"]
+
+    inputs = deploy[true]["workflow_call"]["inputs"]
+    assert_equal %w[tailscale-client-id tailscale-audience], inputs.keys.grep(/tailscale/)
+    inputs.values_at("tailscale-client-id", "tailscale-audience").each { |input| refute_empty input["default"] }
+
+    step = deploy["jobs"]["deploy"]["steps"].find { |candidate| candidate["uses"].to_s.include?("tailscale/github-action@") }
+    assert step, "the deploy job joins the tailnet"
+    assert_equal "tag:ci", step["with"]["tags"]
+    assert_equal "${{ inputs.tailscale-client-id }}", step["with"]["oauth-client-id"]
+    assert_equal "${{ inputs.tailscale-audience }}", step["with"]["audience"]
+    assert_equal "bulbasaur.tailc03732.ts.net", step["with"]["ping"]
   end
 
   def test_everything_uses_the_same_kamal

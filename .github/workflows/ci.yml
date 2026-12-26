@@ -43,6 +43,6 @@ jobs:
                   echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
             - uses: ./.github/actions/deploy
               with:
-                  secrets: '{"KAMAL_SSH_KEY": "key", "APP_KEY": "value"}'
+                  secrets: '{"APP_KEY": "value"}'
                   prebuilt: true
             - run: test "$(cat "$RUNNER_TEMP/ran")" = "deploy --skip-push value token"

@@ -5,7 +5,7 @@ description: Set up CI/CD with Solarbeam, so every merge to main deploys the app
 
 # Solarbeam
 
-Work **hands-off**: the user typed one line and expects a live app back. That line covers the whole run: the branch, the repo secrets, the deploy key, the DNS record, the PR, its squash merge once CI is green, and the first deploy. Decide, act, and report the decisions at the end.
+Work **hands-off**: the user typed one line and expects a live app back. That line covers the whole run: the branch, the repo secrets, the DNS record, the PR, its squash merge once CI is green, and the first deploy. Decide, act, and report the decisions at the end.
 
 ## The one question
 
@@ -79,7 +79,7 @@ It writes only the files that are missing. Complete `config/deploy.yml` yourself
 
 An existing Kamal setup also needs `image: <owner>/<repo>/app`, because GHCR rejects the runner on a package pushed by hand, and `.kamal/secrets` lines of the form `NAME=$NAME`.
 
-In CI, `init` adds two jobs: `kamal-image` builds the image with `build.yml` while the tests run, and `deploy` ships it with `prebuilt: true`. If you later add `builder.secrets`, drop `kamal-image` and `prebuilt`, because `build.yml` gets none of the app's secrets. When `init` prints the jobs instead of adding them, put them in the CI workflow yourself and list every check in the deploy job's `needs`, except those that only run on pull requests.
+In CI, `init` adds two jobs: `kamal-image` builds the image with `build.yml` while the tests run, and `deploy` ships it with `prebuilt: true`. The deploy job also gets `id-token: write`, which the runner needs to join the tailnet with its OIDC identity — there is no SSH key to create or store. If you later add `builder.secrets`, drop `kamal-image` and `prebuilt`, because `build.yml` gets none of the app's secrets. When `init` prints the jobs instead of adding them, put them in the CI workflow yourself and list every check in the deploy job's `needs`, except those that only run on pull requests.
 
 `husseymarcos/liquida` is a complete example: Go, SQLite, worker and scheduler.
 
@@ -127,4 +127,4 @@ In the user's language and in a few lines: the URL, what you verified, the decis
 
 ## Shared server
 
-bulbasaur hosts other apps. Touch only this app's containers, volumes and `authorized_keys` line, and leave kamal-proxy running as it is. If a deploy reports a lock, confirm that no run is in progress before `kamal lock release`.
+bulbasaur hosts other apps. Touch only this app's containers and volumes, and leave kamal-proxy (and bulbasaur's `tag:server` tag) running as it is. If a deploy reports a lock, confirm that no run is in progress before `kamal lock release`.

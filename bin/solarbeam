@@ -8,7 +8,6 @@ require "json"
 require "open3"
 require "optparse"
 require "resolv"
-require "tmpdir"
 require "yaml"
 
 module Solarbeam
@@ -16,7 +15,6 @@ module Solarbeam
   SERVER_IP = "178.105.175.165"
   SERVER_HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE4Exz5SQoDpcKdfMNX/hatIOw/SgEGnsBNvUBrfZM/3"
   REGISTRY_SECRET = "KAMAL_REGISTRY_PASSWORD"
-  SSH_SECRET = "KAMAL_SSH_KEY"
 
   class Failure < StandardError; end
 
@@ -267,7 +265,7 @@ module Solarbeam
     end
 
     def names
-      (exists? ? defined_in(PATH) : @config.secret_names | @env.keys) - [REGISTRY_SECRET, SSH_SECRET]
+      (exists? ? defined_in(PATH) : @config.secret_names | @env.keys) - [REGISTRY_SECRET]
     end
 
     def template
@@ -293,12 +291,11 @@ module Solarbeam
 
       problems = []
       problems << "#{PATH} must define #{REGISTRY_SECRET}" unless defined_in(PATH).include?(REGISTRY_SECRET)
-      problems << "#{PATH} must not define #{SSH_SECRET}: only the runner gets it" if defined_in(PATH).include?(SSH_SECRET)
       problems += unusable.map { |name| "Rename #{name} to #{name.upcase} in #{PATH}: GitHub stores secret names in capitals" }
       problems += read_from_files.map { |name| "#{PATH} reads #{name} from a file the runner does not have. Use #{name}=$#{name}" }
       undefined = @config.secret_names - defined_in(PATH) - defined_in("#{PATH}-common")
       problems << "#{DeployConfig::PATH} uses #{undefined.join(', ')}, which #{PATH} does not define" if undefined.any?
-      missing = (names - unusable - @optional + [SSH_SECRET]) - @repo.github_secrets
+      missing = (names - unusable - @optional) - @repo.github_secrets
       problems << "Missing repo secrets: #{missing.join(', ')}" if missing.any?
       problems
     end
@@ -378,6 +375,7 @@ module Solarbeam
         "    permissions:",
         "        contents: read",
         "        packages: write",
+        "        id-token: write",
         "    uses: #{workflow}@main",
         *options.map { |line| "    #{line}" }
       ]
@@ -459,6 +457,7 @@ module Solarbeam
       end
       problems << "the deploy job needs `secrets: inherit`" unless deploy_job["secrets"] == "inherit"
       problems << "the deploy job needs `packages: write`" unless writes_packages?(deploy_job)
+      problems << "the deploy job needs `id-token: write`" unless writes_id_token?(deploy_job)
       problems + prebuilt_problems(build_secrets) + cancel_problems
     end
 
@@ -540,6 +539,11 @@ module Solarbeam
     def writes_packages?(job)
       permissions = job["permissions"] || yaml["permissions"]
       permissions.is_a?(Hash) ? permissions["packages"] == "write" : permissions == "write-all"
+    end
+
+    def writes_id_token?(job)
+      permissions = job["permissions"] || yaml["permissions"]
+      permissions.is_a?(Hash) ? permissions["id-token"] == "write" : permissions == "write-all"
     end
 
     def prebuilt_problems(build_secrets)
@@ -645,7 +649,6 @@ module Solarbeam
       write_secrets_file
       write_workflow
       load_app_secrets
-      load_ssh_key
       puts "\nChecking the result\n\n"
       Doctor.new.run
     end
@@ -705,19 +708,6 @@ module Solarbeam
       @report.todo("No value for #{empty.join(', ')}. Put them in #{@env_file || Repo::ENV_FILES.first} and run this again.")
     end
 
-    def load_ssh_key
-      return @report.ok("#{SSH_SECRET} is already set") if @repo.github_secrets.include?(SSH_SECRET)
-
-      Dir.mktmpdir("solarbeam") do |dir|
-        key = File.join(dir, "key")
-        Shell.run!("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", Server.key_comment(@repo.name), "-f", key)
-        Server.authorize(File.read("#{key}.pub").strip, @repo.name)
-        Server.verify(key, dir)
-        Shell.run!("gh", "secret", "set", SSH_SECRET, "-R", @repo.name, stdin: File.read(key))
-      end
-      @report.ok("Created a deploy key for #{SERVER} and loaded it as #{SSH_SECRET}")
-    end
-
     def write(path, content)
       FileUtils.mkdir_p(File.dirname(path))
       File.write(path, content)
@@ -744,45 +734,6 @@ module Solarbeam
 
     def port
       @port || (File.exist?("Dockerfile") && File.read("Dockerfile")[/^EXPOSE\s+(\d+)/i, 1]) || 80
-    end
-  end
-
-  module Server
-    # Replaces this repo's previous key, if any, and swaps the file in whole:
-    # a half-written authorized_keys would lock everyone out.
-    AUTHORIZE = <<~'SH'
-      set -eu
-      umask 077
-      IFS= read -r key
-      IFS= read -r comment
-      file="$HOME/.ssh/authorized_keys"
-      mkdir -p "$HOME/.ssh"
-      touch "$file"
-      next="$(mktemp "$file.XXXXXX")"
-      trap 'rm -f "$next"' EXIT
-      awk -v comment="$comment" '$NF != comment' "$file" > "$next"
-      printf '%s\n' "$key" >> "$next"
-      chmod 600 "$next"
-      mv "$next" "$file"
-    SH
-
-    def self.key_comment(repo)
-      "solarbeam:#{repo}"
-    end
-
-    def self.authorize(public_key, repo)
-      command = "sh -c '#{AUTHORIZE.gsub("'") { "'\\''" }}'"
-      Shell.run!("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", SERVER, command,
-                 stdin: "#{public_key}\n#{key_comment(repo)}\n")
-    end
-
-    # Connects the way the runner does: public IP, pinned host key, this key only.
-    def self.verify(key, dir)
-      known_hosts = File.join(dir, "known_hosts")
-      File.write(known_hosts, "#{SERVER_IP} #{SERVER_HOST_KEY}\n")
-      Shell.run!("ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
-                 "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "UserKnownHostsFile=#{known_hosts}",
-                 "root@#{SERVER_IP}", "true")
     end
   end
 
@@ -841,6 +792,9 @@ module Solarbeam
 
     def check_secrets
       report(AppSecrets.new(@repo, @config, @workflow).problems, "Every repo secret is set")
+      return unless @repo.github_secrets.include?("KAMAL_SSH_KEY")
+
+      @report.note("KAMAL_SSH_KEY is still set but no longer used. Delete it with `gh secret delete KAMAL_SSH_KEY`")
     end
 
     def report(problems, good)
