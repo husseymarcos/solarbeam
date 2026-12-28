@@ -1,0 +1,6 @@
+Package {
+    name: "solarbeam"
+    version: "0.1.0"
+    entry: "solarbeam.main"
+    deps: [Dep { name: "yaml", source: .Blood }]
+}

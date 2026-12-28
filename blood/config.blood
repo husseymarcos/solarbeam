@@ -1,0 +1,685 @@
+namespace solarbeam
+
+pub fn parse_assignment(line: str) -> Option<(str, str)> {
+    let n = line.len()
+    let i = 0u64
+    while i < n && (line.byte(i) == 32u8 || line.byte(i) == 9u8) { i = i + 1u64 }
+    if i + 6u64 <= n && line[i..i + 6u64] == "export" {
+        let j = i + 6u64
+        if j < n && (line.byte(j) == 32u8 || line.byte(j) == 9u8) {
+            i = j
+            while i < n && (line.byte(i) == 32u8 || line.byte(i) == 9u8) { i = i + 1u64 }
+        }
+    }
+    let start = i
+    if i >= n { return .None }
+    let c = line.byte(i)
+    if !((c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 95u8) { return .None }
+    i = i + 1u64
+    while i < n && is_word_byte(line.byte(i)) { i = i + 1u64 }
+    if i >= n || line.byte(i) != 61u8 { return .None }
+    .Some((line[start..i].clone(), line[i + 1u64..n].clone()))
+}
+
+pub fn count_byte(s: str, b: u8) -> u64 {
+    let total = 0u64
+    let i = 0u64
+    while i < s.len() {
+        if s.byte(i) == b { total = total + 1u64 }
+        i = i + 1u64
+    }
+    total
+}
+
+pub fn strip_comment_value(v: str) -> str {
+    let n = v.len()
+    let i = 0u64
+    while i < n {
+        if v.byte(i) == 35u8 {
+            if i == 0u64 { return "" }
+            if is_space_byte(v.byte(i - 1u64)) {
+                let start = i
+                while start > 0u64 && is_space_byte(v.byte(start - 1u64)) { start = start - 1u64 }
+                return v[0..start].clone()
+            }
+        }
+        i = i + 1u64
+    }
+    v.clone()
+}
+
+pub fn quote_suffix_ok(v: str, j: u64, multiline: bool) -> bool {
+    let n = v.len()
+    let k = j + 1u64
+    let sp_start = k
+    while k < n && is_space_byte(v.byte(k)) { k = k + 1u64 }
+    if k >= n { return multiline || k == sp_start }
+    if v.byte(k) == 35u8 { return k > sp_start }
+    false
+}
+
+pub fn quoted_single(v: str) -> Option<str> {
+    let n = v.len()
+    if n < 2u64 { return .None }
+    let q = v.byte(0)
+    if q != 34u8 && q != 39u8 { return .None }
+    let j = n - 1u64
+    while true {
+        if v.byte(j) == q && quote_suffix_ok(v, j, false) {
+            return .Some(v[1..j].clone())
+        }
+        if j == 1u64 { break }
+        j = j - 1u64
+    }
+    .None
+}
+
+pub fn multiline_close(line: str, q: u8) -> Option<str> {
+    let n = line.len()
+    if n == 0u64 { return .None }
+    let j = n - 1u64
+    while true {
+        let prev_ok = j == 0u64 || line.byte(j - 1u64) != 92u8
+        if line.byte(j) == q && prev_ok && quote_suffix_ok(line, j, true) {
+            return .Some(line[0..j].clone())
+        }
+        if j == 0u64 { break }
+        j = j - 1u64
+    }
+    .None
+}
+
+pub fn env_read_value(name: str, raw_value: str, lines: Vec<str>, mut idx: u64) -> str fails { Failure } {
+    let value = trim_owned(raw_value)
+    match quoted_single(value) {
+        .Some(qv) => return qv,
+        .None => (),
+    }
+    let n = value.len()
+    let qopt: Option<u8> = if n > 0u64 && (value.byte(0) == 34u8 || value.byte(0) == 39u8) {
+        .Some(value.byte(0))
+    } else {
+        .None
+    }
+    let .Some(qb) = qopt else { return strip_comment_value(value) }
+    if count_byte(value, qb) > 1u64 { return strip_comment_value(value) }
+    let acc: str = value[1..n].clone()
+    loop {
+        if idx >= lines.len() {
+            fail Failure { message: "The value of $name opens a quote that never closes" }
+        }
+        let line = lines[idx].clone()
+        idx = idx + 1u64
+        match multiline_close(line, qb) {
+            .Some(prefix) => {
+                acc.push("\n")
+                acc.push(prefix)
+                return acc
+            },
+            .None => {
+                acc.push("\n")
+                acc.push(line)
+            },
+        }
+    }
+}
+
+pub fn env_parse(text: str) -> Vec<(str, str)> fails { Failure } {
+    let out: Vec<(str, str)> = Vec.new()
+    let lines: Vec<str> = Vec.new()
+    for l in text.lines() {
+        lines.push(l.clone())
+    }
+    let idx = 0u64
+    while idx < lines.len() {
+        let line = lines[idx].clone()
+        idx = idx + 1u64
+        match parse_assignment(line) {
+            .Some(pair) => {
+                let value = env_read_value(pair.0, pair.1, lines, mut idx)?
+                let existing = env_index_of(out, pair.0)
+                match existing {
+                    .Some(at) => {
+                        let rebuilt: Vec<(str, str)> = Vec.new()
+                        let idx2 = 0u64
+                        while idx2 < out.len() {
+                            if idx2 == at {
+                                rebuilt.push((pair.0.clone(), value.clone()))
+                            } else {
+                                rebuilt.push(out[idx2].clone())
+                            }
+                            idx2 = idx2 + 1u64
+                        }
+                        out = rebuilt
+                    },
+                    .None => out.push((pair.0, value)),
+                }
+            },
+            .None => (),
+        }
+    }
+    out
+}
+
+pub fn env_index_of(env: Vec<(str, str)>, name: str) -> Option<u64> {
+    let i = 0u64
+    while i < env.len() {
+        if env[i].0 == name { return .Some(i) }
+        i = i + 1u64
+    }
+    .None
+}
+
+pub fn env_get(env: Vec<(str, str)>, name: str) -> Option<str> {
+    for pair in env {
+        if pair.0 == name { return .Some(pair.1.clone()) }
+    }
+    .None
+}
+
+pub fn env_keys(env: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for pair in env {
+        out.push(pair.0.clone())
+    }
+    out
+}
+
+pub fn find_substr(s: str, needle: str) -> Option<u64> {
+    if needle.is_empty() { return .Some(0u64) }
+    if needle.len() > s.len() { return .None }
+    let i = 0u64
+    while i + needle.len() <= s.len() {
+        if s[i..i + needle.len()] == needle { return .Some(i) }
+        i = i + 1u64
+    }
+    .None
+}
+
+pub const DEPLOY_PATH: str = "config/deploy.yml"
+
+pub struct DeployConfig {
+    root: str,
+}
+
+pub fn y_section(d: yaml.Doc, parent: Option<yaml.NodeId>, key: str) -> Option<yaml.NodeId> {
+    match y_get(d, parent, key) {
+        .Some(n) => if y_kind(d, n) == yaml.NodeKind.Map { .Some(n) } else { .None },
+        .None => .None,
+    }
+}
+
+pub fn render_deploy(text: str) -> str needs { std.sys.Env } fails { Failure } {
+    let gh = match std.sys.Env.var("GITHUB_ACTIONS") {
+        .Some(_) => true,
+        .None => false,
+    }
+    let ty = if gh { "gha" } else { "registry" }
+    let opts = if gh { "mode=max" } else { "mode=max,compression=zstd" }
+    let step1 = replace_all(text, "<%= ENV[\"GITHUB_ACTIONS\"] && \"gha\" || \"registry\" %>", ty)
+    let step2 = replace_all(step1, "<%= ENV[\"GITHUB_ACTIONS\"] && \"mode=max\" || \"mode=max,compression=zstd\" %>", opts)
+    if step2.contains("<%") {
+        fail Failure { message: "Cannot read config/deploy.yml: unsupported ERB" }
+    }
+    step2
+}
+
+pub fn dc_path(c: DeployConfig) -> str {
+    rp(c.root, DEPLOY_PATH)
+}
+
+pub fn dc_exists(c: DeployConfig) -> bool needs { std.sys.Fs } {
+    fs_exists(dc_path(c))
+}
+
+pub fn dc_load(c: DeployConfig) -> (yaml.Doc, Option<yaml.NodeId>) needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    if !dc_exists(c) {
+        return (yaml.Doc.new(), .None)
+    }
+    let text = fs_read_or_fail(dc_path(c), DEPLOY_PATH)?
+    let rendered = render_deploy(text)?
+    load_yaml(DEPLOY_PATH, rendered)?
+}
+
+pub fn dc_roles(d: yaml.Doc, root: Option<yaml.NodeId>) -> Vec<Option<yaml.NodeId>> {
+    let out: Vec<Option<yaml.NodeId>> = Vec.new()
+    match y_get(d, root, "servers") {
+        .Some(n) => {
+            if y_kind(d, n) == yaml.NodeKind.Map {
+                for pair in y_pairs(d, .Some(n)) {
+                    out.push(.Some(pair.1))
+                }
+            } else {
+                out.push(.Some(n))
+            }
+        },
+        .None => out.push(.None),
+    }
+    out
+}
+
+pub fn collect_host_item(d: yaml.Doc, item: yaml.NodeId, mut out: Vec<str>) -> () {
+    if y_kind(d, item) == yaml.NodeKind.Map {
+        for pair in y_pairs(d, .Some(item)) {
+            out.push(pair.0.clone())
+        }
+    } else {
+        match y_str(d, .Some(item)) {
+            .Some(s) => out.push(s),
+            .None => (),
+        }
+    }
+}
+
+pub fn collect_hosts(d: yaml.Doc, node: Option<yaml.NodeId>, mut out: Vec<str>) -> () {
+    let .Some(n) = node else { return () }
+    match y_kind(d, n) {
+        yaml.NodeKind.Seq => {
+            for item in y_items(d, .Some(n)) {
+                collect_host_item(d, item, mut out)
+            }
+        },
+        yaml.NodeKind.Map => {
+            for pair in y_pairs(d, .Some(n)) {
+                out.push(pair.0.clone())
+            }
+        },
+        yaml.NodeKind.Scalar => match y_str(d, .Some(n)) {
+            .Some(s) => out.push(s),
+            .None => (),
+        },
+        _ => (),
+    }
+}
+
+pub fn dc_hosts(d: yaml.Doc, root: Option<yaml.NodeId>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for role in dc_roles(d, root) {
+        let node: Option<yaml.NodeId> = match role {
+            .Some(r) => if y_kind(d, r) == yaml.NodeKind.Map { y_get(d, .Some(r), "hosts") } else { .Some(r) },
+            .None => .None,
+        }
+        collect_hosts(d, node, mut out)
+    }
+    vec_uniq(out)
+}
+
+pub fn dc_domains_from(d: yaml.Doc, root: Option<yaml.NodeId>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let proxy = y_section(d, root, "proxy")
+    match y_str(d, y_get(d, proxy, "host")) {
+        .Some(h) => out.push(h),
+        .None => (),
+    }
+    for h in y_str_list(d, y_get(d, proxy, "hosts")) {
+        out.push(h.clone())
+    }
+    out
+}
+
+pub fn dc_volumes_from(d: yaml.Doc, root: Option<yaml.NodeId>) -> bool {
+    match y_get(d, root, "volumes") {
+        .None => false,
+        .Some(n) => match y_kind(d, n) {
+            yaml.NodeKind.Seq => {
+                let items = y_items(d, .Some(n))
+                let i = 0u64
+                while i < items.len() {
+                    if !d.is_null(items[i]) { return true }
+                    i = i + 1u64
+                }
+                false
+            },
+            yaml.NodeKind.Scalar => !d.is_null(n),
+            yaml.NodeKind.Map => !y_pairs(d, .Some(n)).is_empty(),
+            _ => false,
+        },
+    }
+}
+
+pub fn split_colon_last(s: str) -> str {
+    let i = 0u64
+    while i < s.len() {
+        if s.byte(i) == 58u8 { return s[i + 1..s.len()].clone() }
+        i = i + 1u64
+    }
+    s.clone()
+}
+
+pub fn dc_build_secrets_from(d: yaml.Doc, root: Option<yaml.NodeId>) -> Vec<str> {
+    let builder = y_section(d, root, "builder")
+    y_str_list(d, y_get(d, builder, "secrets"))
+}
+
+pub fn dc_secret_names_from(d: yaml.Doc, root: Option<yaml.NodeId>) -> Vec<str> {
+    let envs: Vec<Option<yaml.NodeId>> = Vec.new()
+    envs.push(y_section(d, root, "env"))
+    for role in dc_roles(d, root) {
+        let env_node: Option<yaml.NodeId> = match role {
+            .Some(r) => if y_kind(d, r) == yaml.NodeKind.Map { y_section(d, .Some(r), "env") } else { .None },
+            .None => .None,
+        }
+        envs.push(env_node)
+    }
+    let base_count = envs.len()
+    let t = 0u64
+    while t < base_count {
+        match envs[t] {
+            .Some(e) => {
+                let tags = y_section(d, .Some(e), "tags")
+                for pair in y_pairs(d, tags) {
+                    envs.push(.Some(pair.1))
+                }
+            },
+            .None => (),
+        }
+        t = t + 1u64
+    }
+    let out: Vec<str> = Vec.new()
+    for env_node in envs {
+        let secret_node: Option<yaml.NodeId> = match env_node {
+            .Some(e) => if y_kind(d, e) == yaml.NodeKind.Map { y_get(d, .Some(e), "secret") } else { .None },
+            .None => .None,
+        }
+        for s in y_str_list(d, secret_node) {
+            out.push(split_colon_last(s))
+        }
+    }
+    for b in dc_build_secrets_from(d, root) {
+        out.push(b.clone())
+    }
+    vec_uniq(out)
+}
+
+pub fn valid_service_name(s: str) -> bool {
+    if s.is_empty() { return false }
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if !(is_word_byte(b) || b == 45u8) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn dc_problems_from(d: yaml.Doc, root: Option<yaml.NodeId>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let service = y_str_or(d, y_get(d, root, "service"), "")
+    if !valid_service_name(service) {
+        out.push("service in config/deploy.yml can only have letters, digits, hyphens and underscores")
+    }
+    let hosts = dc_hosts(d, root)
+    if !vec_str_eq(hosts, av1(SERVER)) {
+        let joined = join_str(hosts, ", ")
+        out.push("config/deploy.yml must list bulbasaur as its only server, not $joined: runners know no other name")
+    }
+    let reg = y_section(d, root, "registry")
+    let pw = y_str_list(d, y_get(d, reg, "password"))
+    if !vec_str_eq(pw, av1(REGISTRY_SECRET)) {
+        out.push("registry.password in config/deploy.yml must be KAMAL_REGISTRY_PASSWORD")
+    }
+    if dc_domains_from(d, root).is_empty() {
+        out.push("No proxy.host in config/deploy.yml")
+    }
+    out
+}
+
+pub fn dc_image(c: DeployConfig) -> Option<str> needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    let (d, r) = dc_load(c)?
+    y_str(d, y_get(d, r, "image"))
+}
+
+pub fn dc_domains(c: DeployConfig) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    let (d, r) = dc_load(c)?
+    dc_domains_from(d, r)
+}
+
+pub fn dc_volumes(c: DeployConfig) -> bool needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    let (d, r) = dc_load(c)?
+    dc_volumes_from(d, r)
+}
+
+pub fn dc_secret_names(c: DeployConfig) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    let (d, r) = dc_load(c)?
+    dc_secret_names_from(d, r)
+}
+
+pub fn dc_build_secrets_q(c: DeployConfig) -> bool needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    let (d, r) = dc_load(c)?
+    for b in dc_build_secrets_from(d, r) {
+        if b != REGISTRY_SECRET { return true }
+    }
+    false
+}
+
+pub fn dc_problems(c: DeployConfig) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    if !dc_exists(c) {
+        return av1("No config/deploy.yml. Run solarbeam init")
+    }
+    let (d, r) = dc_load(c)?
+    dc_problems_from(d, r)
+}
+
+pub fn sanitize_service(app: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < app.len() {
+        let x = app.byte(i)
+        let keep = (x >= 97u8 && x <= 122u8) || (x >= 48u8 && x <= 57u8) || x == 95u8 || x == 45u8
+        b.push_byte(if keep { x } else { 45u8 })
+        i = i + 1u64
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn dc_template(repo: Repo, domain: str, port: str, secrets: Vec<str>) -> str {
+    let service = sanitize_service(repo.app())
+    let owner_parts = repo.name().split("/")
+    let owner = owner_parts[0].clone()
+    let out: str = ""
+    out.push("service: $service\nimage: ${repo.image()}\n\nservers:\n    - bulbasaur\n\nproxy:\n    ssl: true\n    host: $domain\n    app_port: $port\n    healthcheck:\n        path: /up\n\nregistry:\n    server: ghcr.io\n    username: $owner\n    password:\n        - KAMAL_REGISTRY_PASSWORD\n\n# Runners start empty: reuse the layers of the previous build.\n# GitHub Actions uses its own datacenter-local cache; local deploys use GHCR.\nbuilder:\n    arch: amd64\n    cache:\n        type: <%= ENV[\"GITHUB_ACTIONS\"] && \"gha\" || \"registry\" %>\n        options: <%= ENV[\"GITHUB_ACTIONS\"] && \"mode=max\" || \"mode=max,compression=zstd\" %>\n\n# Workers start together, once the web container is healthy.\nboot:\n    parallel_roles: true\n")
+    if !secrets.is_empty() {
+        out.push("\nenv:\n    secret:\n")
+        for s in secrets {
+            out.push("        - $s\n")
+        }
+    }
+    out
+}
+
+pub const SECRETS_PATH: str = ".kamal/secrets"
+
+pub struct AppSecrets {
+    root: str,
+    repo: Repo,
+    config: DeployConfig,
+    optional: Vec<str>,
+    env: Vec<(str, str)>,
+    env_file: Option<str>,
+}
+
+pub fn secrets_new(root: str, repo: Repo, config: DeployConfig, workflow: Option<Workflow>, env_file: Option<str>) -> AppSecrets needs { std.sys.Fs } fails { Failure } {
+    let optional: Vec<str> = match workflow {
+        .Some(w) => wf_optional_secrets(w)?,
+        .None => Vec.new(),
+    }
+    let env: Vec<(str, str)> = match env_file {
+        .Some(f) => env_parse(fs_read_or_fail(f, f))?,
+        .None => Vec.new(),
+    }
+    let env_file_owned: Option<str> = match env_file {
+        .Some(f) => .Some(f.clone()),
+        .None => .None,
+    }
+    AppSecrets {
+        root: root.clone(),
+        repo: repo.clone(),
+        config: config.clone(),
+        optional: optional,
+        env: env,
+        env_file: env_file_owned,
+    }
+}
+
+pub fn as_exists(s: AppSecrets) -> bool needs { std.sys.Fs } {
+    fs_exists(rp(s.root, SECRETS_PATH))
+}
+
+pub fn as_defined_in_path(fs_path: str) -> Vec<str> needs { std.sys.Fs } {
+    if !fs_exists(fs_path) { return Vec.new() }
+    let text = fs_read_or_empty(fs_path)
+    let out: Vec<str> = Vec.new()
+    for line in text.lines() {
+        match parse_assignment(line) {
+            .Some(pair) => {
+                if !contains_str(out, pair.0) { out.push(pair.0.clone()) }
+            },
+            .None => (),
+        }
+    }
+    out
+}
+
+pub fn as_names(s: AppSecrets) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    let base: Vec<str> = if as_exists(s) {
+        as_defined_in_path(rp(s.root, SECRETS_PATH))
+    } else {
+        vec_union(dc_secret_names(s.config)?, env_keys(s.env))
+    }
+    vec_minus(base, av1(REGISTRY_SECRET))
+}
+
+pub fn as_template(s: AppSecrets) -> str needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    let names = as_names(s)?
+    let all = vec_union(av1(REGISTRY_SECRET), names)
+    let out: str = ""
+    for n in all {
+        out.push(n)
+        out.push("=$$")
+        out.push(n)
+        out.push("\n")
+    }
+    out
+}
+
+pub fn valid_capital_name(s: str) -> bool {
+    if s.is_empty() { return false }
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        let head_ok = (b >= 65u8 && b <= 90u8) || b == 95u8
+        let tail_ok = head_ok || (b >= 48u8 && b <= 57u8)
+        if i == 0u64 {
+            if !head_ok { return false }
+        } else if !tail_ok {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn as_unusable(s: AppSecrets) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    let names = vec_minus(as_names(s)?, s.optional)
+    let out: Vec<str> = Vec.new()
+    for n in names {
+        if !valid_capital_name(n) { out.push(n.clone()) }
+    }
+    out
+}
+
+pub fn as_load(s: AppSecrets) -> (Vec<str>, Vec<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Failure } {
+    let names = as_names(s)?
+    let pending = vec_minus(names, repo_github_secrets(s.repo)?)
+    let filled: Vec<str> = Vec.new()
+    let empty: Vec<str> = Vec.new()
+    for n in pending {
+        match env_get(s.env, n) {
+            .Some(v) => {
+                if v.is_empty() {
+                    empty.push(n.clone())
+                } else {
+                    filled.push(n.clone())
+                }
+            },
+            .None => empty.push(n.clone()),
+        }
+    }
+    let i = 0u64
+    while i < filled.len() {
+        let v = match env_get(s.env, filled[i]) {
+            .Some(x) => x,
+            .None => "",
+        }
+        shell_bang_stdin(av6("gh", "secret", "set", filled[i], "-R", s.repo.name()), v)?
+        i = i + 1u64
+    }
+    (filled, vec_minus(empty, s.optional))
+}
+
+pub fn env_fallback_ok(name: str, value: str) -> bool {
+    let needle: str = ""
+    needle.push("printenv ")
+    needle.push(name)
+    match find_substr(value, needle) {
+        .Some(at) => {
+            let j = at + needle.len()
+            let k = j
+            while k < value.len() && is_space_byte(value.byte(k)) { k = k + 1u64 }
+            if k + 2u64 <= value.len() && value[k..k + 2u64] == "||" { return true }
+        },
+        .None => (),
+    }
+    let needle2: str = ""
+    needle2.push("$${")
+    needle2.push(name)
+    needle2.push(":-")
+    value.contains(needle2)
+}
+
+pub fn as_read_from_files(s: AppSecrets) -> Vec<str> needs { std.sys.Fs } {
+    let text = fs_read_or_empty(rp(s.root, SECRETS_PATH))
+    let out: Vec<str> = Vec.new()
+    for line in text.lines() {
+        match parse_assignment(line) {
+            .Some(pair) => {
+                if pair.1.contains(".env") && !env_fallback_ok(pair.0, pair.1) {
+                    out.push(pair.0.clone())
+                }
+            },
+            .None => (),
+        }
+    }
+    out
+}
+
+pub fn as_problems(s: AppSecrets) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Failure } {
+    if !as_exists(s) {
+        return av1("No .kamal/secrets. Run solarbeam init")
+    }
+    let out: Vec<str> = Vec.new()
+    let defined = as_defined_in_path(rp(s.root, SECRETS_PATH))
+    if !contains_str(defined, REGISTRY_SECRET) {
+        out.push(".kamal/secrets must define KAMAL_REGISTRY_PASSWORD")
+    }
+    let unusable = as_unusable(s)?
+    for n in unusable {
+        out.push("Rename $n to ${ascii_upper(n)} in .kamal/secrets: GitHub stores secret names in capitals")
+    }
+    for n in as_read_from_files(s) {
+        out.push(".kamal/secrets reads $n from a file the runner does not have. Use $n=$$${n}")
+    }
+    let common = as_defined_in_path(rp(s.root, ".kamal/secrets-common"))
+    let undefined = vec_minus(vec_minus(dc_secret_names(s.config)?, defined), common)
+    if !undefined.is_empty() {
+        let joined = join_str(undefined, ", ")
+        out.push("config/deploy.yml uses $joined, which .kamal/secrets does not define")
+    }
+    let names = as_names(s)?
+    let missing = vec_minus(vec_minus(vec_minus(names, unusable), s.optional), repo_github_secrets(s.repo)?)
+    if !missing.is_empty() {
+        let joined = join_str(missing, ", ")
+        out.push("Missing repo secrets: $joined")
+    }
+    out
+}

@@ -1,0 +1,1001 @@
+namespace solarbeam
+
+pub fn cond_all(vals: Vec<Option<bool>>) -> Option<bool> {
+    let has_none = false
+    for v in vals {
+        match v {
+            .Some(b) => {
+                if !b { return .Some(false) }
+            },
+            .None => has_none = true,
+        }
+    }
+    if has_none { .None } else { .Some(true) }
+}
+
+pub fn cond_any(vals: Vec<Option<bool>>) -> Option<bool> {
+    let has_none = false
+    for v in vals {
+        match v {
+            .Some(b) => {
+                if b { return .Some(true) }
+            },
+            .None => has_none = true,
+        }
+    }
+    if has_none { .None } else { .Some(false) }
+}
+
+pub fn cond_eval(atom: str, branch: str) -> Option<bool> {
+    if atom == "true" || atom == "always()" || atom == "success()" || atom == "!failure()" || atom == "!cancelled()" {
+        return .Some(true)
+    }
+    if atom == "false" || atom == "failure()" || atom == "cancelled()" {
+        return .Some(false)
+    }
+    let n = atom.len()
+    let i = 0u64
+    while i < n && (is_word_byte(atom.byte(i)) || atom.byte(i) == 46u8) { i = i + 1u64 }
+    if i == 0u64 { return .None }
+    let name = atom[0..i].clone()
+    while i < n && is_space_byte(atom.byte(i)) { i = i + 1u64 }
+    if i + 2u64 > n { return .None }
+    let pair = atom[i..i + 2u64]
+    let op_eq = if pair == "==" {
+        true
+    } else if pair == "!=" {
+        false
+    } else {
+        return .None
+    }
+    i = i + 2u64
+    while i < n && is_space_byte(atom.byte(i)) { i = i + 1u64 }
+    if i >= n || atom.byte(i) != 39u8 { return .None }
+    i = i + 1u64
+    let vstart = i
+    while i < n && atom.byte(i) != 39u8 { i = i + 1u64 }
+    if i >= n { return .None }
+    let value = atom[vstart..i].clone()
+    i = i + 1u64
+    if i != n { return .None }
+    let refname: str = ""
+    refname.push("refs/heads/")
+    refname.push(branch)
+    let actual: Option<str> = if name == "github.event_name" {
+        .Some("push")
+    } else if name == "github.ref" {
+        .Some(refname)
+    } else if name == "github.ref_name" {
+        .Some(branch.clone())
+    } else if name == "github.ref_type" {
+        .Some("branch")
+    } else if name == "github.head_ref" {
+        .Some("")
+    } else if name == "github.base_ref" {
+        .Some("")
+    } else {
+        .None
+    }
+    match actual {
+        .Some(a) => .Some((a == value) == op_eq),
+        .None => .None,
+    }
+}
+
+pub fn cond_strip_calls(text: str) -> str {
+    let outb = std.bytes.Bytes.new()
+    let n = text.len()
+    let i = 0u64
+    while i < n {
+        let b = text.byte(i)
+        let boundary = i == 0u64 || !is_word_byte(text.byte(i - 1u64))
+        let replaced = false
+        if boundary && is_word_byte(b) {
+            let j = i
+            while j < n && is_word_byte(text.byte(j)) { j = j + 1u64 }
+            if j < n && text.byte(j) == 40u8 {
+                let word = text[i..j]
+                let keep = word == "always" || word == "success" || word == "failure" || word == "cancelled"
+                if !keep {
+                    let end = j + 1u64
+                    while end < n && text.byte(end) != 40u8 && text.byte(end) != 41u8 { end = end + 1u64 }
+                    if end < n && text.byte(end) == 41u8 {
+                        outb.push_str("unknown")
+                        i = end + 1u64
+                        replaced = true
+                    }
+                }
+            }
+        }
+        if !replaced {
+            outb.push_byte(b)
+            i = i + 1u64
+        }
+    }
+    try { outb.to_str()? } catch { std.Malformed { .. } => text.clone() }
+}
+
+pub fn cond_on_push(expr: str, branch: str) -> Option<bool> {
+    let trimmed = trim_owned(expr)
+    let inner: str = if trimmed.starts_with("$${{") && trimmed.ends_with("}}") && trimmed.len() >= 5u64 {
+        trimmed[3..trimmed.len() - 2u64].clone()
+    } else {
+        trimmed
+    }
+    let text = cond_strip_calls(inner)
+    if text.contains("$${{") { return .None }
+    let stripped = replace_all(text, "()", "")
+    if stripped.contains("(") { return .None }
+    let ors: Vec<Option<bool>> = Vec.new()
+    for part in text.split("||") {
+        let ands: Vec<Option<bool>> = Vec.new()
+        for atom in part.split("&&") {
+            ands.push(cond_eval(trim_owned(atom), branch))
+        }
+        ors.push(cond_all(ands))
+    }
+    cond_any(ors)
+}
+
+pub struct GlobTok {
+    kind: u64,
+    ch: u8,
+    neg: bool,
+    ranges: Vec<(u8, u8)>,
+}
+
+pub fn glob_lit_toks(glob: str) -> Vec<GlobTok> {
+    let out: Vec<GlobTok> = Vec.new()
+    let i = 0u64
+    while i < glob.len() {
+        out.push(GlobTok { kind: 0u64, ch: glob.byte(i), neg: false, ranges: Vec.new() })
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn parse_glob_class(glob: str, start: u64) -> Option<(GlobTok, u64)> {
+    let n = glob.len()
+    let j = start + 1u64
+    let neg = false
+    if j < n && glob.byte(j) == 94u8 {
+        neg = true
+        j = j + 1u64
+    }
+    let ranges: Vec<(u8, u8)> = Vec.new()
+    let first = true
+    while j < n {
+        let c = glob.byte(j)
+        if c == 93u8 && !first {
+            return .Some((GlobTok { kind: 3u64, ch: 0u8, neg: neg, ranges: ranges }, j + 1u64))
+        }
+        if j + 2u64 < n && glob.byte(j + 1u64) == 45u8 && glob.byte(j + 2u64) != 93u8 {
+            ranges.push((c, glob.byte(j + 2u64)))
+            j = j + 3u64
+        } else {
+            ranges.push((c, c))
+            j = j + 1u64
+        }
+        first = false
+    }
+    .None
+}
+
+pub fn parse_glob(glob: str) -> Vec<GlobTok> {
+    let toks: Vec<GlobTok> = Vec.new()
+    let n = glob.len()
+    let i = 0u64
+    while i < n {
+        let b = glob.byte(i)
+        if b == 42u8 {
+            if i + 1u64 < n && glob.byte(i + 1u64) == 42u8 {
+                toks.push(GlobTok { kind: 2u64, ch: 0u8, neg: false, ranges: Vec.new() })
+                i = i + 2u64
+            } else {
+                toks.push(GlobTok { kind: 1u64, ch: 0u8, neg: false, ranges: Vec.new() })
+                i = i + 1u64
+            }
+        } else if b == 91u8 {
+            match parse_glob_class(glob, i) {
+                .Some(parsed) => {
+                    toks.push(parsed.0)
+                    i = parsed.1
+                },
+                .None => return glob_lit_toks(glob),
+            }
+        } else if b == 43u8 || b == 63u8 {
+            if toks.is_empty() {
+                toks.push(GlobTok { kind: 0u64, ch: b, neg: false, ranges: Vec.new() })
+                i = i + 1u64
+            } else {
+                let last_at = toks.len() - 1u64
+                let last_kind = toks[last_at].kind
+                if last_kind == 4u64 || last_kind == 5u64 {
+                    return glob_lit_toks(glob)
+                }
+                if last_kind == 1u64 || last_kind == 2u64 {
+                    i = i + 1u64
+                } else {
+                    let old = toks[last_at].clone()
+                    let nt = GlobTok {
+                        kind: if b == 43u8 { 5u64 } else { 4u64 },
+                        ch: old.ch,
+                        neg: old.neg,
+                        ranges: old.ranges.clone(),
+                    }
+                    let _old_tok = try { std.Vec.replace(mut toks, last_at, nt)? } catch { _ => GlobTok { kind: 0u64, ch: 0u8, neg: false, ranges: Vec.new() } }
+                    i = i + 1u64
+                }
+            }
+        } else {
+            toks.push(GlobTok { kind: 0u64, ch: b, neg: false, ranges: Vec.new() })
+            i = i + 1u64
+        }
+    }
+    toks
+}
+
+pub fn class_matches(tok: GlobTok, b: u8) -> bool {
+    let inside = false
+    for r in tok.ranges {
+        if b >= r.0 && b <= r.1 { inside = true }
+    }
+    if tok.neg { !inside } else { inside }
+}
+
+pub fn atom_matches_once(tok: GlobTok, text: str, pos: u64) -> bool {
+    if pos >= text.len() { return false }
+    if tok.ranges.is_empty() { return text.byte(pos) == tok.ch }
+    class_matches(tok, text.byte(pos))
+}
+
+pub fn glob_match_at(toks: Vec<GlobTok>, ti: u64, text: str, pos: u64) -> bool {
+    if ti >= toks.len() { return pos == text.len() }
+    let kind = toks[ti].kind
+    if kind == 0u64 {
+        return pos < text.len() && text.byte(pos) == toks[ti].ch && glob_match_at(toks, ti + 1u64, text, pos + 1u64)
+    }
+    if kind == 3u64 {
+        return pos < text.len() && class_matches(toks[ti], text.byte(pos)) && glob_match_at(toks, ti + 1u64, text, pos + 1u64)
+    }
+    if kind == 1u64 {
+        let k = pos
+        while k <= text.len() {
+            if glob_match_at(toks, ti + 1u64, text, k) { return true }
+            if k >= text.len() || text.byte(k) == 47u8 { break }
+            k = k + 1u64
+        }
+        return false
+    }
+    if kind == 2u64 {
+        let k = pos
+        while k <= text.len() {
+            if glob_match_at(toks, ti + 1u64, text, k) { return true }
+            k = k + 1u64
+        }
+        return false
+    }
+    if kind == 4u64 {
+        if glob_match_at(toks, ti + 1u64, text, pos) { return true }
+        return atom_matches_once(toks[ti], text, pos) && glob_match_at(toks, ti + 1u64, text, pos + 1u64)
+    }
+    if kind == 5u64 {
+        if !atom_matches_once(toks[ti], text, pos) { return false }
+        let k = pos + 1u64
+        while true {
+            if glob_match_at(toks, ti + 1u64, text, k) { return true }
+            if !atom_matches_once(toks[ti], text, k) { return false }
+            k = k + 1u64
+        }
+    }
+    false
+}
+
+pub fn glob_match(glob: str, text: str) -> bool {
+    glob_match_at(parse_glob(glob), 0u64, text, 0u64)
+}
+
+pub fn matches_branch_patterns(patterns: Vec<str>, branch: str) -> bool {
+    let matched = false
+    for p in patterns {
+        let glob: str = if p.starts_with("!") { p[1..p.len()].clone() } else { p.clone() }
+        if glob_match(glob, branch) {
+            matched = glob == p
+        }
+    }
+    matched
+}
+
+pub const WF_DEPLOY: str = "husseymarcos/solarbeam/.github/workflows/deploy.yml"
+pub const WF_BUILD: str = "husseymarcos/solarbeam/.github/workflows/build.yml"
+pub const BUILD_JOB: str = "kamal-image"
+pub const CANCEL_PRS_ONLY: str = "$${{ github.event_name == 'pull_request' }}"
+
+pub struct Workflow {
+    path: str,
+    text: str,
+    branch: str,
+    root: str,
+}
+
+pub fn wf_load(w: Workflow) -> (yaml.Doc, Option<yaml.NodeId>) fails { Failure } {
+    load_yaml(w.path, w.text)?
+}
+
+pub fn wf_jobs(d: yaml.Doc, root: Option<yaml.NodeId>) -> Vec<(str, yaml.NodeId)> {
+    let out: Vec<(str, yaml.NodeId)> = Vec.new()
+    for pair in y_pairs(d, y_section(d, root, "jobs")) {
+        if y_kind(d, pair.1) == yaml.NodeKind.Map {
+            out.push(pair.clone())
+        }
+    }
+    out
+}
+
+pub fn wf_job_node(d: yaml.Doc, root: Option<yaml.NodeId>, name: str) -> Option<yaml.NodeId> {
+    for pair in wf_jobs(d, root) {
+        if pair.0 == name { return .Some(pair.1) }
+    }
+    .None
+}
+
+pub fn wf_job_calling(d: yaml.Doc, root: Option<yaml.NodeId>, workflow: str) -> Option<str> {
+    for pair in wf_jobs(d, root) {
+        let uses = y_str_or(d, y_get(d, .Some(pair.1), "uses"), "")
+        let prefix: str = ""
+        prefix.push(workflow)
+        prefix.push("@")
+        if uses.starts_with(prefix) { return .Some(pair.0.clone()) }
+    }
+    .None
+}
+
+pub fn wf_deploy_name(d: yaml.Doc, root: Option<yaml.NodeId>) -> Option<str> {
+    wf_job_calling(d, root, WF_DEPLOY)
+}
+
+pub fn wf_build_name(d: yaml.Doc, root: Option<yaml.NodeId>) -> Option<str> {
+    wf_job_calling(d, root, WF_BUILD)
+}
+
+pub fn wf_deploy_job(d: yaml.Doc, root: Option<yaml.NodeId>) -> Option<yaml.NodeId> {
+    match wf_deploy_name(d, root) {
+        .Some(n) => wf_job_node(d, root, n),
+        .None => .None,
+    }
+}
+
+pub fn wf_needs(d: yaml.Doc, job: Option<yaml.NodeId>) -> Vec<str> {
+    y_str_list(d, y_get(d, job, "needs"))
+}
+
+pub fn wf_deploy_options_node(d: yaml.Doc, root: Option<yaml.NodeId>) -> Option<yaml.NodeId> {
+    y_section(d, wf_deploy_job(d, root), "with")
+}
+
+pub fn wf_optional_secrets(w: Workflow) -> Vec<str> fails { Failure } {
+    let (d, r) = wf_load(w)?
+    let opts = wf_deploy_options_node(d, r)
+    ws_split(y_str_or(d, y_get(d, opts, "optional-secrets"), ""))
+}
+
+pub fn y_has_value(d: yaml.Doc, parent: Option<yaml.NodeId>, key: str) -> bool {
+    match y_get(d, parent, key) {
+        .Some(n) => !y_is_null(d, .Some(n)),
+        .None => false,
+    }
+}
+
+pub fn wf_matches_branch(d: yaml.Doc, patterns: Option<yaml.NodeId>, branch: str) -> bool {
+    matches_branch_patterns(y_str_list(d, patterns), branch)
+}
+
+pub fn wf_runs_on_push_from(d: yaml.Doc, root: Option<yaml.NodeId>, branch: str) -> bool {
+    let triggers: Option<yaml.NodeId> = match y_get(d, root, "on") {
+        .Some(n) => .Some(n),
+        .None => y_get(d, root, "true"),
+    }
+    let .Some(t) = triggers else { return false }
+    if y_kind(d, t) == yaml.NodeKind.Map {
+        let .Some(push) = y_get(d, .Some(t), "push") else { return false }
+        if y_kind(d, push) != yaml.NodeKind.Map { return true }
+        if y_has_value(d, .Some(push), "branches") {
+            return wf_matches_branch(d, y_get(d, .Some(push), "branches"), branch)
+        }
+        if y_has_value(d, .Some(push), "branches-ignore") {
+            return !wf_matches_branch(d, y_get(d, .Some(push), "branches-ignore"), branch)
+        }
+        return !y_has(d, .Some(push), "tags") && !y_has(d, .Some(push), "tags-ignore")
+    }
+    contains_str(y_str_list(d, .Some(t)), "push")
+}
+
+pub fn wf_runs_on_push(w: Workflow) -> bool fails { Failure } {
+    let (d, r) = wf_load(w)?
+    wf_runs_on_push_from(d, r, w.branch)
+}
+
+pub fn wf_own_condition(d: yaml.Doc, job: Option<yaml.NodeId>, branch: str) -> Option<bool> {
+    match job {
+        .Some(j) => {
+            if y_has(d, .Some(j), "if") {
+                cond_on_push(y_str_or(d, y_get(d, .Some(j), "if"), ""), branch)
+            } else {
+                .Some(true)
+            }
+        },
+        .None => .Some(true),
+    }
+}
+
+pub fn find_substr_from(s: str, needle: str, from: u64) -> Option<u64> {
+    if needle.is_empty() { return .Some(from) }
+    let i = from
+    while i + needle.len() <= s.len() {
+        if s[i..i + needle.len()] == needle { return .Some(i) }
+        i = i + 1u64
+    }
+    .None
+}
+
+pub fn wf_ignores_skips(d: yaml.Doc, job: Option<yaml.NodeId>) -> bool {
+    let text = y_str_or(d, y_get(d, job, "if"), "")
+    let words = av3("always()", "failure()", "cancelled()")
+    for word in words {
+        let start = 0u64
+        while start < text.len() {
+            match find_substr_from(text, word, start) {
+                .Some(at) => {
+                    if at == 0u64 || !is_word_byte(text.byte(at - 1u64)) { return true }
+                    start = at + 1u64
+                },
+                .None => break,
+            }
+        }
+    }
+    false
+}
+
+pub fn wf_runs(d: yaml.Doc, root: Option<yaml.NodeId>, name: str, branch: str, seen: Vec<str>) -> Option<bool> {
+    let job = match wf_job_node(d, root, name) {
+        .Some(j) => j,
+        .None => return .None,
+    }
+    if contains_str(seen, name) { return .None }
+    if wf_ignores_skips(d, .Some(job)) {
+        return wf_own_condition(d, .Some(job), branch)
+    }
+    let vals: Vec<Option<bool>> = Vec.new()
+    vals.push(wf_own_condition(d, .Some(job), branch))
+    let seen2 = vec_union(seen, av1(name))
+    for need in wf_needs(d, .Some(job)) {
+        vals.push(wf_runs(d, root, need, branch, seen2))
+    }
+    cond_all(vals)
+}
+
+pub fn wf_checks_from(d: yaml.Doc, root: Option<yaml.NodeId>, branch: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let dn = wf_deploy_name(d, root)
+    let bn = wf_build_name(d, root)
+    for pair in wf_jobs(d, root) {
+        let name = pair.0.clone()
+        let is_dn = match dn {
+            .Some(x) => x == name,
+            .None => false,
+        }
+        let is_bn = match bn {
+            .Some(x) => x == name,
+            .None => false,
+        }
+        if !is_dn && !is_bn {
+            match wf_runs(d, root, name, branch, Vec.new()) {
+                .Some(b) => {
+                    if b { out.push(name) }
+                },
+                .None => out.push(name),
+            }
+        }
+    }
+    out
+}
+
+pub fn wf_writes_perm(d: yaml.Doc, root: Option<yaml.NodeId>, job: Option<yaml.NodeId>, key: str) -> bool {
+    let job_perm = y_get(d, job, "permissions")
+    let perm: Option<yaml.NodeId> = match job_perm {
+        .Some(pn) => {
+            if y_is_null(d, .Some(pn)) || y_is_bool_false(d, .Some(pn)) {
+                y_get(d, root, "permissions")
+            } else {
+                .Some(pn)
+            }
+        },
+        .None => y_get(d, root, "permissions"),
+    }
+    let .Some(pn) = perm else { return false }
+    if y_kind(d, pn) == yaml.NodeKind.Map {
+        return match y_str(d, y_get(d, .Some(pn), key)) {
+            .Some(v) => v == "write",
+            .None => false,
+        }
+    }
+    y_str_or(d, .Some(pn), "") == "write-all"
+}
+
+pub fn wf_prebuilt_problems(d: yaml.Doc, root: Option<yaml.NodeId>, build_secrets: bool) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let opts = wf_deploy_options_node(d, root)
+    let prebuilt = y_str_or(d, y_get(d, opts, "prebuilt"), "")
+    if prebuilt != "true" { return out }
+    let bn = wf_build_name(d, root)
+    if build_secrets {
+        let label: str = match bn {
+            .Some(b) => b.clone(),
+            .None => "kamal-image",
+        }
+        out.push("the build needs the app's secrets, which build.yml does not get. Drop $label and `prebuilt`")
+        return out
+    }
+    let waits = match bn.clone() {
+        .Some(b) => contains_str(wf_needs(d, wf_deploy_job(d, root)), b),
+        .None => false,
+    }
+    if !waits {
+        out.push("with `prebuilt`, the deploy job must wait for a job that calls build.yml")
+        return out
+    }
+    let bname: str = match bn {
+        .Some(b) => b.clone(),
+        .None => "",
+    }
+    let bjob = wf_job_node(d, root, bname)
+    if !wf_writes_perm(d, root, bjob, "packages") {
+        out.push("the $bname job needs `packages: write`")
+    }
+    out
+}
+
+pub fn cancel_setting_at(d: yaml.Doc, level: Option<yaml.NodeId>, branch: str) -> Option<bool> {
+    let conc = y_section(d, level, "concurrency")
+    let .Some(c) = conc else { return .Some(false) }
+    if !y_has(d, .Some(c), "cancel-in-progress") { return .Some(false) }
+    if y_str_or(d, y_get(d, .Some(c), "group"), "").contains("github.run_id") { return .Some(false) }
+    cond_on_push(y_str_or(d, y_get(d, .Some(c), "cancel-in-progress"), ""), branch)
+}
+
+pub fn wf_cancel_settings(d: yaml.Doc, root: Option<yaml.NodeId>, branch: str) -> Vec<Option<bool>> {
+    let out: Vec<Option<bool>> = Vec.new()
+    out.push(cancel_setting_at(d, root, branch))
+    out.push(cancel_setting_at(d, wf_deploy_job(d, root), branch))
+    out
+}
+
+pub fn wf_shares_group(d: yaml.Doc, root: Option<yaml.NodeId>) -> bool {
+    let conc = y_section(d, root, "concurrency")
+    let .Some(c) = conc else { return false }
+    let cip_bad = match y_get(d, .Some(c), "cancel-in-progress") {
+        .None => true,
+        .Some(n) => y_is_null(d, .Some(n)) || y_is_bool_false(d, .Some(n)) || y_str_or(d, .Some(n), "") == "false",
+    }
+    if cip_bad { return false }
+    let group = y_str_or(d, y_get(d, .Some(c), "group"), "")
+    !(group.contains("github.ref") || group.contains("github.head_ref") || group.contains("github.event") || group.contains("github.run_id"))
+}
+
+pub fn wf_cancel_problems(d: yaml.Doc, root: Option<yaml.NodeId>, branch: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let has_true = false
+    for s in wf_cancel_settings(d, root, branch) {
+        match s {
+            .Some(b2) => {
+                if b2 { has_true = true }
+            },
+            .None => (),
+        }
+    }
+    if has_true {
+        out.push("set cancel-in-progress to $${{ github.event_name == 'pull_request' }}, or a cancelled deploy keeps Kamal's lock")
+    }
+    if wf_shares_group(d, root) {
+        out.push("add $${{ github.ref }} to the concurrency group, or a pull request cancels a deploy on $branch")
+    }
+    out
+}
+
+pub fn wf_problems_from(d: yaml.Doc, root: Option<yaml.NodeId>, branch: str, build_secrets: bool) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if !wf_runs_on_push_from(d, root, branch) {
+        out.push("never runs on push to $branch")
+    }
+    let dj = wf_deploy_job(d, root)
+    match wf_own_condition(d, dj, branch) {
+        .Some(f) => {
+            if !f {
+                out.push("the deploy job's `if` never holds on a push to $branch")
+            }
+        },
+        .None => (),
+    }
+    let skipped: Vec<str> = Vec.new()
+    if !wf_ignores_skips(d, dj) {
+        for n in wf_needs(d, dj) {
+            match wf_runs(d, root, n, branch, Vec.new()) {
+                .Some(b2) => {
+                    if !b2 { skipped.push(n.clone()) }
+                },
+                .None => (),
+            }
+        }
+    }
+    if !skipped.is_empty() {
+        let joined = join_str(skipped, ", ")
+        out.push("the deploy waits for $joined, which never runs on a push to $branch, so it is skipped too")
+    }
+    if y_str_or(d, y_get(d, dj, "secrets"), "") != "inherit" {
+        out.push("the deploy job needs `secrets: inherit`")
+    }
+    if !wf_writes_perm(d, root, dj, "packages") {
+        out.push("the deploy job needs `packages: write`")
+    }
+    if !wf_writes_perm(d, root, dj, "id-token") {
+        out.push("the deploy job needs `id-token: write`")
+    }
+    for p in wf_prebuilt_problems(d, root, build_secrets) {
+        out.push(p.clone())
+    }
+    for p in wf_cancel_problems(d, root, branch) {
+        out.push(p.clone())
+    }
+    out
+}
+
+pub fn wf_problems(w: Workflow, build_secrets: bool) -> Vec<str> fails { Failure } {
+    let (d, r) = wf_load(w)?
+    wf_problems_from(d, r, w.branch, build_secrets)
+}
+
+pub fn wf_doubts(w: Workflow) -> Vec<str> fails { Failure } {
+    let (d, r) = wf_load(w)?
+    let dj = wf_deploy_job(d, r)
+    let out: Vec<str> = Vec.new()
+    for n in wf_needs(d, dj) {
+        match wf_runs(d, r, n, w.branch, Vec.new()) {
+            .None => out.push("if $n is ever skipped on ${w.branch}, the deploy is skipped with it"),
+            .Some(_) => (),
+        }
+    }
+    let checks = wf_checks_from(d, r, w.branch)
+    if wf_needs(d, dj).is_empty() && !checks.is_empty() {
+        let joined = join_str(checks, ", ")
+        out.push("the deploy does not wait for $joined")
+    }
+    let has_none = false
+    for s in wf_cancel_settings(d, r, w.branch) {
+        match s {
+            .None => has_none = true,
+            .Some(_) => (),
+        }
+    }
+    if has_none {
+        out.push("check that its cancel-in-progress is false on ${w.branch}")
+    }
+    out
+}
+
+pub fn wf_deploys_q(w: Workflow) -> bool fails { Failure } {
+    let (d, r) = wf_load(w)?
+    match wf_deploy_name(d, r) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+pub fn strip_one_trailing_nl(s: str) -> str {
+    let n = s.len()
+    if n > 0u64 && s.byte(n - 1u64) == 10u8 { return s[0..n - 1u64].clone() }
+    s.clone()
+}
+
+pub fn rstrip_text(s: str) -> str {
+    let end = s.len()
+    while end > 0u64 && is_space_byte(s.byte(end - 1u64)) { end = end - 1u64 }
+    s[0..end].clone()
+}
+
+pub fn wf_job_text(name: str, branch: str, workflow: str, options: Vec<str>, needs: Vec<str>, indent: str) -> str {
+    let lines: Vec<str> = Vec.new()
+    lines.push("$name:")
+    if !needs.is_empty() {
+        let joined = join_str(needs, ", ")
+        lines.push("    needs: [$joined]")
+    }
+    lines.push("    if: github.ref == 'refs/heads/$branch'")
+    lines.push("    permissions:")
+    lines.push("        contents: read")
+    lines.push("        packages: write")
+    lines.push("        id-token: write")
+    lines.push("    uses: $workflow@main")
+    for o in options {
+        let l: str = ""
+        l.push("    ")
+        l.push(o)
+        lines.push(l)
+    }
+    let out: str = ""
+    for line in lines {
+        out.push(indent)
+        out.push(replace_all(line, "    ", indent))
+        out.push("\n")
+    }
+    out
+}
+
+pub fn wf_deploy_jobs(branch: str, needs: Vec<str>, prebuilt: bool, indent: str) -> str {
+    if !prebuilt {
+        return wf_job_text("deploy", branch, WF_DEPLOY, av1("secrets: inherit"), needs, indent)
+    }
+    let build = wf_job_text(BUILD_JOB, branch, WF_BUILD, Vec.new(), Vec.new(), indent)
+    let needs2: Vec<str> = Vec.new()
+    for n in needs {
+        needs2.push(n.clone())
+    }
+    needs2.push(BUILD_JOB.clone())
+    let deploy = wf_job_text("deploy", branch, WF_DEPLOY, av3("with:", "    prebuilt: true", "secrets: inherit"), needs2, indent)
+    let out: str = ""
+    out.push(build)
+    out.push("\n")
+    out.push(deploy)
+    out
+}
+
+pub fn wf_template(branch: str) -> str {
+    let jobs = wf_deploy_jobs(branch, Vec.new(), false, "    ")
+    let out: str = ""
+    out.push("name: Deploy\n\non:\n    push:\n        branches: [$branch]\n\njobs:\n")
+    out.push(strip_one_trailing_nl(jobs))
+    out.push("\n")
+    out
+}
+
+pub fn is_blank_or_comment(line: str) -> bool {
+    let i = 0u64
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == 35u8 { return true }
+        if !is_space_byte(b) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn count_leading_spaces(line: str) -> u64 {
+    let n = 0u64
+    while n < line.len() && line.byte(n) == 32u8 { n = n + 1u64 }
+    n
+}
+
+pub fn find_jobs_indent(text: str) -> Option<str> {
+    let lines = split_lines_keep(text)
+    let i = 0u64
+    while i < lines.len() {
+        let line = line_no_nl(lines[i])
+        if line.starts_with("jobs:") && lines[i].ends_with("\n") {
+            let j = i + 1u64
+            while j < lines.len() && is_blank_or_comment(line_no_nl(lines[j])) { j = j + 1u64 }
+            if j < lines.len() {
+                let l3 = line_no_nl(lines[j])
+                let spaces = count_leading_spaces(l3)
+                if spaces > 0u64 && spaces < l3.len() {
+                    return .Some(l3[0..spaces].clone())
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+pub fn last_top_key(text: str) -> Option<str> {
+    let found: Option<str> = .None
+    for raw in split_lines_keep(text) {
+        let line = line_no_nl(raw)
+        if !line.is_empty() {
+            let c = line.byte(0)
+            if !is_space_byte(c) && c != 35u8 {
+                match find_substr(line, ":") {
+                    .Some(at) => found = .Some(line[0..at].clone()),
+                    .None => (),
+                }
+            }
+        }
+    }
+    found
+}
+
+pub fn skip_blank_tabs(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && (s.byte(i) == 32u8 || s.byte(i) == 9u8) { i = i + 1u64 }
+    i
+}
+
+pub fn nl_suffix(line: str) -> str {
+    if line.ends_with("\n") { "\n" } else { "" }
+}
+
+pub fn fix_cancel_line(line: str) -> Option<str> {
+    let body = line_no_nl(line)
+    let n = body.len()
+    let i = skip_blank_tabs(body, 0u64)
+    if i == 0u64 { return .None }
+    if i + 19u64 > n || body[i..i + 19u64] != "cancel-in-progress:" { return .None }
+    let j = i + 19u64
+    let k = skip_blank_tabs(body, j)
+    if k == j { return .None }
+    if k + 4u64 > n || body[k..k + 4u64] != "true" { return .None }
+    let after = k + 4u64
+    let m = skip_blank_tabs(body, after)
+    let suffix_ok = m >= n || body.byte(m) == 35u8
+    if !suffix_ok { return .None }
+    let out: str = ""
+    out.push(body[0..j])
+    out.push(" ")
+    out.push(CANCEL_PRS_ONLY)
+    out.push(body[after..n])
+    out.push(nl_suffix(line))
+    .Some(out)
+}
+
+pub fn group_suffix_ok(body: str, from: u64) -> bool {
+    let n = body.len()
+    let k = skip_blank_tabs(body, from)
+    if k >= n { return true }
+    k > from && body.byte(k) == 35u8
+}
+
+pub fn fix_group_line(line: str) -> Option<str> {
+    let body = line_no_nl(line)
+    let n = body.len()
+    let i = skip_blank_tabs(body, 0u64)
+    if i == 0u64 { return .None }
+    if i + 6u64 > n || body[i..i + 6u64] != "group:" { return .None }
+    let rest = skip_blank_tabs(body, i + 6u64)
+    let q: u8 = if rest < n && (body.byte(rest) == 34u8 || body.byte(rest) == 39u8) { body.byte(rest) } else { 0u8 }
+    if q != 0u8 {
+        let vs = rest + 1u64
+        let e = vs + 1u64
+        while e < n {
+            if body.byte(e) == q && e > vs && group_suffix_ok(body, e + 1u64) {
+                let out: str = ""
+                out.push(body[0..e])
+                out.push("-$${{ github.ref }}")
+                out.push(body[e..n])
+                out.push(nl_suffix(line))
+                return .Some(out)
+            }
+            e = e + 1u64
+        }
+        return .None
+    }
+    let e = rest + 1u64
+    while e <= n {
+        if group_suffix_ok(body, e) {
+            if e == rest { return .None }
+            let out: str = ""
+            out.push(body[0..e])
+            out.push("-$${{ github.ref }}")
+            out.push(body[e..n])
+            out.push(nl_suffix(line))
+            return .Some(out)
+        }
+        e = e + 1u64
+    }
+    .None
+}
+
+pub fn settings_first_true(settings: Vec<Option<bool>>) -> bool {
+    if settings.is_empty() { return false }
+    match settings[0] {
+        .Some(b) => b,
+        .None => false,
+    }
+}
+
+pub fn wf_with_safe_concurrency(w: Workflow, d: yaml.Doc, root: Option<yaml.NodeId>) -> str {
+    let lines = split_lines_keep(w.text)
+    let si = find_line_starting(lines, "concurrency:")
+    let .Some(start) = si else { return w.text.clone() }
+    if !lines[start].ends_with("\n") { return w.text.clone() }
+    let end = start + 1u64
+    while end < lines.len() {
+        let l = lines[end]
+        let blank = l == "\n"
+        let indented = !l.is_empty() && (l.byte(0) == 32u8 || l.byte(0) == 9u8)
+        if (blank || indented) && l.ends_with("\n") {
+            end = end + 1u64
+        } else {
+            break
+        }
+    }
+    let fix_cancel = settings_first_true(wf_cancel_settings(d, root, w.branch))
+    let fix_group = wf_shares_group(d, root)
+    let cancel_done = false
+    let group_done = false
+    let out: str = ""
+    let i = 0u64
+    while i < lines.len() {
+        let line_owned = lines[i].clone()
+        let out_line = line_owned
+        if i >= start && i < end {
+            if fix_cancel && !cancel_done {
+                match fix_cancel_line(out_line) {
+                    .Some(nl) => {
+                        out_line = nl
+                        cancel_done = true
+                    },
+                    .None => (),
+                }
+            }
+            if fix_group && !group_done {
+                match fix_group_line(out_line) {
+                    .Some(nl2) => {
+                        out_line = nl2
+                        group_done = true
+                    },
+                    .None => (),
+                }
+            }
+        }
+        out.push(out_line)
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn find_line_starting(lines: Vec<str>, prefix: str) -> Option<u64> {
+    let i = 0u64
+    while i < lines.len() {
+        if lines[i].starts_with(prefix) { return .Some(i) }
+        i = i + 1u64
+    }
+    .None
+}
+
+pub fn wf_with_deploy(w: Workflow, build_secrets: bool) -> Option<Workflow> {
+    let indent = match find_jobs_indent(w.text) {
+        .Some(x) => x,
+        .None => return .None,
+    }
+    match last_top_key(w.text) {
+        .Some(k) => {
+            if k != "jobs" { return .None }
+        },
+        .None => return .None,
+    }
+    let (d, r) = match try wf_load(w) {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    for pair in wf_jobs(d, r) {
+        if pair.0 == "deploy" || pair.0 == BUILD_JOB { return .None }
+    }
+    let checks = wf_checks_from(d, r, w.branch)
+    let prebuilt = !checks.is_empty() && !build_secrets
+    let added = wf_deploy_jobs(w.branch, checks, prebuilt, indent)
+    let base = wf_with_safe_concurrency(w, d, r)
+    let extended_text: str = ""
+    extended_text.push(rstrip_text(base))
+    extended_text.push("\n\n")
+    extended_text.push(added)
+    let extended = Workflow {
+        path: w.path.clone(),
+        text: extended_text,
+        branch: w.branch.clone(),
+        root: w.root.clone(),
+    }
+    match try wf_problems(extended, build_secrets) {
+        .Ok(probs) => {
+            if probs.is_empty() { .Some(extended) } else { .None }
+        },
+        .Err(_) => .None,
+    }
+}

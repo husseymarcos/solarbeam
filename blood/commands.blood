@@ -1,0 +1,477 @@
+namespace solarbeam
+
+pub struct Printer {
+    text: str,
+    failures: u64,
+}
+
+pub fn Printer.line(mut p: Printer, mark: str, msg: str) -> () {
+    p.text.push(mark)
+    p.text.push(" ")
+    p.text.push(msg)
+    p.text.push("\n")
+}
+
+pub fn Printer.ok(mut p: Printer, msg: str) -> () {
+    p.line("✓", msg)
+}
+
+pub fn Printer.note(mut p: Printer, msg: str) -> () {
+    p.line("!", msg)
+}
+
+pub fn Printer.todo(mut p: Printer, msg: str) -> () {
+    p.failures = p.failures + 1u64
+    p.line("✗", msg)
+}
+
+pub fn Printer.check(mut p: Printer, cond: bool, good: str, bad: str) -> () {
+    if cond {
+        p.ok(good)
+    } else {
+        p.todo(bad)
+    }
+}
+
+pub fn Printer.report(mut p: Printer, problems: Vec<str>, good: str) -> () {
+    if problems.is_empty() {
+        p.ok(good)
+        return ()
+    }
+    for problem in problems {
+        p.todo(problem)
+    }
+}
+
+pub fn Printer.emit(mut p: Printer, s: str) -> () {
+    p.text.push(s)
+}
+
+pub fn Printer.flush_now(mut p: Printer) -> () needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(p.text)? } catch { std.sys.IoError { .. } => () }
+    p.text = ""
+}
+
+pub fn av10(a: str, b: str, c: str, d: str, e: str, f: str, g: str, h: str, i2: str, j: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push(a.clone())
+    v.push(b.clone())
+    v.push(c.clone())
+    v.push(d.clone())
+    v.push(e.clone())
+    v.push(f.clone())
+    v.push(g.clone())
+    v.push(h.clone())
+    v.push(i2.clone())
+    v.push(j.clone())
+    v
+}
+
+pub fn av15(a: str, b: str, c: str, d: str, e: str, f: str, g: str, h: str, i2: str, j: str, k: str, l: str, m: str, n: str, o: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push(a.clone())
+    v.push(b.clone())
+    v.push(c.clone())
+    v.push(d.clone())
+    v.push(e.clone())
+    v.push(f.clone())
+    v.push(g.clone())
+    v.push(h.clone())
+    v.push(i2.clone())
+    v.push(j.clone())
+    v.push(k.clone())
+    v.push(l.clone())
+    v.push(m.clone())
+    v.push(n.clone())
+    v.push(o.clone())
+    v
+}
+
+pub fn line_starts_volume(line: str) -> bool {
+    if line.len() < 6u64 { return false }
+    if ascii_lower(line[0..6u64].clone()) != "volume" { return false }
+    if line.len() == 6u64 { return true }
+    !is_word_byte(line.byte(6))
+}
+
+pub fn repo_stores_files(root: str) -> bool needs { std.sys.Fs } {
+    for f in stack_files() {
+        let path = rp(root, f)
+        if fs_exists(path) {
+            let text = fs_read_or_empty(path)
+            if ascii_lower(text).contains("sqlite") { return true }
+            for line in text.lines() {
+                if line_starts_volume(line) { return true }
+            }
+        }
+    }
+    false
+}
+
+pub fn expose_port(line: str) -> Option<str> {
+    if line.len() < 6u64 { return .None }
+    if ascii_lower(line[0..6u64].clone()) != "expose" { return .None }
+    let i = 6u64
+    while i < line.len() && is_space_byte(line.byte(i)) { i = i + 1u64 }
+    let start = i
+    while i < line.len() && line.byte(i) >= 48u8 && line.byte(i) <= 57u8 { i = i + 1u64 }
+    if i == start { return .None }
+    .Some(line[start..i].clone())
+}
+
+pub fn bytes_contains_newline(b: std.bytes.Bytes) -> bool {
+    let v = b.view_of()
+    let i = 0u64
+    while i < v.len() {
+        if v[i] == 10u8 { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn read_line_stdin() -> str needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.new()
+    while true {
+        let n = try { std.sys.Stdio.read_in(mut buf)? } catch { std.sys.IoError { .. } => 0u64 }
+        if n == 0u64 { break }
+        if bytes_contains_newline(buf) { break }
+    }
+    try { buf.to_str()? } catch { std.Malformed { .. } => std.text.from_utf8_lossy(buf.view_of()) }
+}
+
+pub fn find_deploy_workflow(workflows: Vec<Workflow>) -> Option<Workflow> fails { Failure } {
+    for w in workflows {
+        if wf_deploys_q(w)? { return .Some(w.clone()) }
+    }
+    .None
+}
+
+pub struct Init {
+    root: str,
+    repo: Repo,
+    domain_opt: Option<str>,
+    port_opt: Option<i64>,
+    env_file: Option<str>,
+    config: DeployConfig,
+    workflow: Option<Workflow>,
+    secrets: AppSecrets,
+}
+
+pub fn init_new(root: str, domain: Option<str>, port: Option<i64>, env_file: Option<str>) -> Init needs { std.sys.Fs, std.sys.Process } fails { Failure } {
+    let resolved: Option<str> = match env_file.clone() {
+        .Some(f) => .Some(f),
+        .None => repo_env_file(root)?,
+    }
+    match resolved.clone() {
+        .Some(f) => {
+            if !fs_exists(f) {
+                fail Failure { message: "$f does not exist" }
+            }
+        },
+        .None => (),
+    }
+    let repo = repo_new(root)?
+    let config = DeployConfig { root: root.clone() }
+    let workflows = list_workflows(root, repo.branch_name)?
+    let workflow = find_deploy_workflow(workflows)?
+    let secrets = secrets_new(root, repo, config, workflow, resolved)?
+    Init {
+        root: root.clone(),
+        repo: repo,
+        domain_opt: domain.clone(),
+        port_opt: port,
+        env_file: resolved,
+        config: config,
+        workflow: workflow,
+        secrets: secrets,
+    }
+}
+
+pub fn init_refuse_tracked(mut i: Init) -> () needs { std.sys.Process } fails { Failure } {
+    let .Some(env_file) = i.env_file.clone() else { return () }
+    let dir = fs_parent(env_file)
+    let base = basename_of(env_file)
+    let r = shell_run(av7("git", "-C", dir, "ls-files", "--error-unmatch", "--", base))
+    if r.ok {
+        fail Failure { message: "$env_file is committed to git. Untrack it and rotate its secrets first." }
+    }
+}
+
+pub fn init_refuse_unusable(mut i: Init) -> () needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    let names = as_unusable(i.secrets)?
+    if names.is_empty() { return () }
+    let place: str = if as_exists(i.secrets) {
+        ".kamal/secrets"
+    } else {
+        match i.env_file.clone() {
+            .Some(f) => f,
+            .None => "config/deploy.yml",
+        }
+    }
+    let joined = join_str(names, ", ")
+    fail Failure { message: "GitHub stores secret names in capitals. Rename $joined in $place" }
+}
+
+pub fn init_domain(mut i: Init, mut p: Printer) -> str needs { std.sys.Env, std.sys.Stdio } fails { Failure } {
+    match i.domain_opt.clone() {
+        .Some(d) => return d,
+        .None => (),
+    }
+    let base: str = match std.sys.Env.var("SOLARBEAM_DOMAIN") {
+        .Some(v) => v,
+        .None => "",
+    }
+    let app = i.repo.app()
+    let default_opt: Option<str> = if base.is_empty() {
+        .None
+    } else {
+        .Some("$app.$base")
+    }
+    let tty = std.sys.Stdio.is_tty(0)
+    match default_opt.clone() {
+        .Some(dflt) => {
+            if !tty { return dflt }
+        },
+        .None => (),
+    }
+    if !tty {
+        fail Failure { message: "Pass the app's domain with --domain" }
+    }
+    p.flush_now()
+    let prompt: str = match default_opt.clone() {
+        .Some(dflt) => "Domain [$dflt]: ",
+        .None => "Domain: ",
+    }
+    try { std.sys.Stdio.write_out(prompt)? } catch { std.sys.IoError { .. } => () }
+    let answer = trim_owned(read_line_stdin())
+    let answer: str = if answer.is_empty() {
+        match default_opt.clone() {
+            .Some(dflt) => dflt,
+            .None => answer,
+        }
+    } else {
+        answer
+    }
+    if answer.is_empty() {
+        fail Failure { message: "The app needs a domain" }
+    }
+    answer
+}
+
+pub fn init_port(i: Init) -> str needs { std.sys.Fs } {
+    match i.port_opt {
+        .Some(n) => return "$n",
+        .None => (),
+    }
+    let path = rp(i.root, "Dockerfile")
+    if fs_exists(path) {
+        let text = fs_read_or_empty(path)
+        for line in text.lines() {
+            match expose_port(line) {
+                .Some(found) => return found,
+                .None => (),
+            }
+        }
+    }
+    "80"
+}
+
+pub fn init_write_config(mut i: Init, mut p: Printer) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Failure } {
+    if dc_exists(i.config) {
+        p.ok("config/deploy.yml exists, left as is")
+        return ()
+    }
+    let domain = init_domain(mut i, mut p)?
+    let port = init_port(i)
+    let content = dc_template(i.repo, domain, port, as_names(i.secrets)?)
+    fs_write_file(dc_path(i.config), DEPLOY_PATH, content)?
+    p.ok("Wrote config/deploy.yml")
+}
+
+pub fn init_write_secrets(mut i: Init, mut p: Printer) -> () needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    if as_exists(i.secrets) {
+        p.ok(".kamal/secrets exists, left as is")
+        return ()
+    }
+    let content = as_template(i.secrets)?
+    fs_write_file(rp(i.root, SECRETS_PATH), SECRETS_PATH, content)?
+    p.ok("Wrote .kamal/secrets")
+}
+
+pub fn init_pick_ci(candidates: Vec<Workflow>) -> Option<Workflow> {
+    for w in candidates {
+        if strip_ext(basename_of(w.path)) == "ci" { return .Some(w.clone()) }
+    }
+    if candidates.len() == 1u64 { return .Some(candidates[0].clone()) }
+    .None
+}
+
+pub fn init_checks_of(w: Workflow) -> Vec<str> fails { Failure } {
+    let (d, r) = wf_load(w)?
+    wf_checks_from(d, r, w.branch)
+}
+
+pub fn init_write_workflow(mut i: Init, mut p: Printer) -> () needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    match i.workflow.clone() {
+        .Some(w) => {
+            p.ok("${w.path} already deploys with Solarbeam")
+            return ()
+        },
+        .None => (),
+    }
+    let branch = i.repo.branch_name.clone()
+    let all = list_workflows(i.root, branch)?
+    let candidates: Vec<Workflow> = Vec.new()
+    for w in all {
+        if wf_runs_on_push(w)? { candidates.push(w.clone()) }
+    }
+    if candidates.is_empty() {
+        let rel = ".github/workflows/deploy.yml"
+        fs_write_file(rp(i.root, rel), rel, wf_template(branch))?
+        p.ok("Wrote .github/workflows/deploy.yml")
+        return ()
+    }
+    let ci = init_pick_ci(candidates)
+    let build_q = dc_build_secrets_q(i.config)?
+    let extended: Option<Workflow> = match ci.clone() {
+        .Some(c) => wf_with_deploy(c, build_q),
+        .None => .None,
+    }
+    match extended {
+        .Some(ext) => {
+            let c = match ci.clone() {
+                .Some(x) => x,
+                .None => ext.clone(),
+            }
+            fs_write_file(rp(i.root, c.path), c.path, ext.text)?
+            let checks = init_checks_of(c)?
+            let suffix: str = ""
+            if !checks.is_empty() {
+                suffix.push(", after ")
+                suffix.push(join_str(checks, ", "))
+            }
+            p.ok("Added the deploy job to ${c.path}$suffix")
+        },
+        .None => {
+            let prebuilt = !build_q
+            let jobs = wf_deploy_jobs(branch, av1("test"), prebuilt, "    ")
+            p.todo("Add this to the workflow that runs the tests, and make the deploy wait for them:\n\n$jobs")
+        },
+    }
+}
+
+pub fn init_load_secrets(mut i: Init, mut p: Printer) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Failure } {
+    let (filled, empty) = as_load(i.secrets)?
+    let env_display: str = match i.env_file.clone() {
+        .Some(f) => f,
+        .None => ".env.deploy",
+    }
+    for n in filled {
+        p.ok("Loaded $n from $env_display")
+    }
+    if !empty.is_empty() {
+        let joined = join_str(empty, ", ")
+        p.todo("No value for $joined. Put them in $env_display and run this again.")
+    }
+}
+
+pub fn init_run(mut i: Init, mut p: Printer) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Dns } fails { Failure } {
+    p.emit("Setting up ${i.repo.name()}\n\n")
+    init_refuse_tracked(mut i)?
+    init_refuse_unusable(mut i)?
+    init_write_config(mut i, mut p)?
+    init_write_secrets(mut i, mut p)?
+    init_write_workflow(mut i, mut p)?
+    init_load_secrets(mut i, mut p)?
+    p.emit("\nChecking the result\n\n")
+    doctor_run(mut p, i.root)?
+}
+
+pub fn doctor_check_dns(mut p: Printer, domain: str) -> () needs { std.sys.Dns } {
+    let addrs = try { std.sys.Dns.resolve(domain)? } catch { _ => Vec.new<str>() }
+    let now: str = if addrs.is_empty() { "nothing" } else { join_str(addrs, ", ") }
+    p.check(contains_str(addrs, SERVER_IP), "$domain points at bulbasaur", "$domain must point at 178.105.175.165 (now: $now)")
+}
+
+pub fn doctor_check_config_cmd(mut p: Printer, root: str, config: DeployConfig) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Dns } fails { Failure } {
+    p.report(dc_problems(config)?, "config/deploy.yml deploys to bulbasaur")
+    if !dc_exists(config) { return () }
+    for domain in dc_domains(config)? {
+        doctor_check_dns(mut p, domain)
+    }
+    if dc_volumes(config)? || !repo_stores_files(root) { return () }
+    p.note("This app seems to use SQLite or a volume, and config/deploy.yml has no `volumes`: each deploy would start with empty storage")
+}
+
+pub fn doctor_check_workflow_cmd(mut p: Printer, config: DeployConfig, workflow: Option<Workflow>) -> () needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    let .Some(w) = workflow.clone() else {
+        p.todo("No workflow calls Solarbeam. Run solarbeam init")
+        return ()
+    }
+    let build_q = dc_build_secrets_q(config)?
+    let probs = wf_problems(w, build_q)?
+    let labeled: Vec<str> = Vec.new()
+    for problem in probs {
+        let l: str = ""
+        l.push(w.path)
+        l.push(": ")
+        l.push(problem)
+        labeled.push(l)
+    }
+    p.report(labeled, "${w.path} deploys with Solarbeam")
+    for doubt in wf_doubts(w)? {
+        p.note("${w.path}: $doubt")
+    }
+}
+
+pub fn doctor_check_secrets_cmd(mut p: Printer, repo: Repo, config: DeployConfig, workflow: Option<Workflow>) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Failure } {
+    let secrets = secrets_new(repo.root, repo, config, workflow, .None)?
+    p.report(as_problems(secrets)?, "Every repo secret is set")
+    let gh_names = repo_github_secrets(repo)?
+    if contains_str(gh_names, "KAMAL_SSH_KEY") {
+        p.note("KAMAL_SSH_KEY is still set but no longer used. Delete it with `gh secret delete KAMAL_SSH_KEY`")
+    }
+}
+
+pub fn doctor_deployed_before(repo: Repo) -> bool needs { std.sys.Process } {
+    let r = shell_run(av15("gh", "run", "list", "-R", repo.name(), "--branch", repo.branch_name, "--status", "success", "--limit", "3", "--json", "databaseId", "-q", ".[].databaseId"))
+    if !r.ok { return false }
+    for id in r.out.lines() {
+        let v = shell_run(av10("gh", "run", "view", id, "-R", repo.name(), "--json", "jobs", "-q", ".jobs[] | select(.conclusion == \"success\") | .name"))
+        for job in v.out.lines() {
+            if job.ends_with("/ Kamal deploy") { return true }
+        }
+    }
+    false
+}
+
+pub fn doctor_check_package_cmd(mut p: Printer, repo: Repo, config: DeployConfig) -> () needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Failure } {
+    let image = dc_image(config)?
+    let .Some(img) = image else { return () }
+    if img == repo.image() { return () }
+    if doctor_deployed_before(repo) {
+        p.ok("A Solarbeam deploy has already succeeded")
+        return ()
+    }
+    p.note("If $img was ever pushed by hand, set `image: ${repo.image()}` in config/deploy.yml: the deploy creates that package with the access it needs")
+}
+
+pub fn doctor_run(mut p: Printer, root: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Dns } fails { Failure } {
+    let repo = repo_new(root)?
+    let config = DeployConfig { root: root.clone() }
+    let workflows = list_workflows(root, repo.branch_name)?
+    let workflow = find_deploy_workflow(workflows)?
+    p.check(fs_exists(rp(root, "Dockerfile")), "Dockerfile", "No Dockerfile: Kamal builds the image from it")
+    doctor_check_config_cmd(mut p, root, config)?
+    doctor_check_workflow_cmd(mut p, config, workflow)?
+    doctor_check_secrets_cmd(mut p, repo, config, workflow)?
+    doctor_check_package_cmd(mut p, repo, config)?
+    p.emit("\n")
+    if p.failures == 0u64 {
+        p.emit("Ready: push to ${repo.branch_name} to deploy.\n")
+        true
+    } else {
+        p.emit("${p.failures} left to fix.\n")
+        false
+    }
+}
