@@ -1,0 +1,951 @@
+namespace solarbeam
+
+pub const SERVER: str = "bulbasaur"
+pub const SERVER_IP: str = "178.105.175.165"
+pub const SERVER_HOST_KEY: str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE4Exz5SQoDpcKdfMNX/hatIOw/SgEGnsBNvUBrfZM/3"
+pub const REGISTRY_SECRET: str = "KAMAL_REGISTRY_PASSWORD"
+
+pub const HELP_TEXT: str = r#"Usage: solarbeam init [options]   Set up this repo to deploy to bulbasaur
+       solarbeam doctor           Check what is missing
+
+Options for init:
+        --domain DOMAIN              The app's domain. Default: <repo>.$SOLARBEAM_DOMAIN
+        --port PORT                  The container's port. Default: the Dockerfile's EXPOSE
+        --env-file FILE              Where the secrets are. Default: .env.deploy or .env.production
+"#
+
+@derive(std.Show)
+pub struct Failure {
+    message: str,
+}
+
+pub fn is_word_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+pub fn is_space_byte(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 11u8 || b == 12u8 || b == 13u8
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < s.len() {
+        let x = s.byte(i)
+        b.push_byte(if x >= 65u8 && x <= 90u8 { x + 32u8 } else { x })
+        i = i + 1u64
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn ascii_upper(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let i = 0u64
+    while i < s.len() {
+        let x = s.byte(i)
+        b.push_byte(if x >= 97u8 && x <= 122u8 { x - 32u8 } else { x })
+        i = i + 1u64
+    }
+    try { b.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+pub fn trim_owned(s: str) -> str {
+    s.trim().clone()
+}
+
+pub fn contains_str(v: Vec<str>, x: str) -> bool {
+    let i = 0u64
+    while i < v.len() {
+        if v[i] == x { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn vec_str_eq(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    let i = 0u64
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn vec_uniq(a: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for x in a {
+        if !contains_str(out, x) { out.push(x.clone()) }
+    }
+    out
+}
+
+pub fn vec_union(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out = vec_uniq(a)
+    for x in b {
+        if !contains_str(out, x) { out.push(x.clone()) }
+    }
+    out
+}
+
+pub fn vec_minus(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for x in a {
+        if !contains_str(b, x) { out.push(x.clone()) }
+    }
+    out
+}
+
+pub fn join_str(v: Vec<str>, sep: str) -> str {
+    let out: str = ""
+    let i = 0u64
+    while i < v.len() {
+        if i > 0u64 { out.push(sep) }
+        out.push(v[i])
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn replace_all(s: str, from: str, to: str) -> str {
+    if from.is_empty() { return s.clone() }
+    let out = std.bytes.Bytes.new()
+    let flen = from.len()
+    let i = 0u64
+    while i < s.len() {
+        if i + flen <= s.len() && s[i..i + flen] == from {
+            out.push_str(to)
+            i = i + flen
+        } else {
+            out.push_byte(s.byte(i))
+            i = i + 1u64
+        }
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn ws_split(s: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let n = s.len()
+    let i = 0u64
+    while i < n {
+        while i < n && is_space_byte(s.byte(i)) { i = i + 1u64 }
+        if i >= n { break }
+        let start = i
+        while i < n && !is_space_byte(s.byte(i)) { i = i + 1u64 }
+        out.push(s[start..i].clone())
+    }
+    out
+}
+
+pub fn split_lines_keep(s: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let start = 0u64
+    let i = 0u64
+    while i < s.len() {
+        if s.byte(i) == 10u8 {
+            out.push(s[start..i + 1u64].clone())
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    if start < s.len() { out.push(s[start..s.len()].clone()) }
+    out
+}
+
+pub fn line_no_nl(line: str) -> str {
+    let n = line.len()
+    if n > 0u64 && line.byte(n - 1u64) == 10u8 {
+        let m = n - 1u64
+        if m > 0u64 && line.byte(m - 1u64) == 13u8 { return line[0..m - 1u64].clone() }
+        return line[0..m].clone()
+    }
+    line.clone()
+}
+
+pub fn basename_of(path: str) -> str {
+    let n = path.len()
+    let i = n
+    while i > 0u64 {
+        if path.byte(i - 1u64) == 47u8 { return path[i..n].clone() }
+        i = i - 1u64
+    }
+    path.clone()
+}
+
+pub fn strip_ext(base: str) -> str {
+    let n = base.len()
+    let i = n
+    while i > 0u64 {
+        if base.byte(i - 1u64) == 46u8 { return base[0..i - 1u64].clone() }
+        i = i - 1u64
+    }
+    base.clone()
+}
+
+pub fn fs_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn fs_read_or_fail(path: str, display: str) -> str needs { std.sys.Fs } fails { Failure } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail Failure { message: "Cannot read $display: ${kind}" },
+        std.Malformed { .. } => fail Failure { message: "Cannot read $display: invalid UTF-8" },
+    }
+}
+
+pub fn fs_read_or_empty(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+}
+
+pub fn fs_make_dir_all(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.make_dir_all(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn fs_parent(path: str) -> str {
+    try { std.path.parent(path)? } catch { _ => "." }
+}
+
+pub fn fs_write_file(path: str, display: str, text: str) -> () needs { std.sys.Fs } fails { Failure } {
+    let parent = fs_parent(path)
+    if !fs_make_dir_all(parent) {
+        fail Failure { message: "Cannot write $display" }
+    }
+    try { std.sys.write_text(path, text)? } catch {
+        std.sys.IoError { kind, .. } => fail Failure { message: "Cannot write $display: ${kind}" },
+    }
+}
+
+pub fn fs_list_names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
+    let out: Vec<str> = Vec.new()
+    for e in entries {
+        out.push(e.name.clone())
+    }
+    out
+}
+
+pub fn sort_strs(v: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for x in v {
+        out.push(x.clone())
+    }
+    let n = out.len()
+    let i = 0u64
+    while i < n {
+        let j = i + 1u64
+        while j < n {
+            if out[j] < out[i] {
+                let a = try { std.Vec.take(mut out, i)? } catch { _ => "" }
+                let b = try { std.Vec.take(mut out, j)? } catch { _ => "" }
+                let _old1 = try { std.Vec.replace(mut out, i, move b)? } catch { _ => "" }
+                let _old2 = try { std.Vec.replace(mut out, j, move a)? } catch { _ => "" }
+            }
+            j = j + 1u64
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn rp(root: str, rel: str) -> str {
+    std.path.join(root, rel)
+}
+
+pub fn av1(a: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push(a.clone())
+    v
+}
+
+pub fn av2(a: str, b: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push(a.clone())
+    v.push(b.clone())
+    v
+}
+
+pub fn av3(a: str, b: str, c: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push(a.clone())
+    v.push(b.clone())
+    v.push(c.clone())
+    v
+}
+
+pub fn av4(a: str, b: str, c: str, d: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push(a.clone())
+    v.push(b.clone())
+    v.push(c.clone())
+    v.push(d.clone())
+    v
+}
+
+pub fn av5(a: str, b: str, c: str, d: str, e: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push(a.clone())
+    v.push(b.clone())
+    v.push(c.clone())
+    v.push(d.clone())
+    v.push(e.clone())
+    v
+}
+
+pub fn av6(a: str, b: str, c: str, d: str, e: str, f: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push(a.clone())
+    v.push(b.clone())
+    v.push(c.clone())
+    v.push(d.clone())
+    v.push(e.clone())
+    v.push(f.clone())
+    v
+}
+
+pub fn av7(a: str, b: str, c: str, d: str, e: str, f: str, g: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push(a.clone())
+    v.push(b.clone())
+    v.push(c.clone())
+    v.push(d.clone())
+    v.push(e.clone())
+    v.push(f.clone())
+    v.push(g.clone())
+    v
+}
+
+pub fn av8(a: str, b: str, c: str, d: str, e: str, f: str, g: str, h: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push(a.clone())
+    v.push(b.clone())
+    v.push(c.clone())
+    v.push(d.clone())
+    v.push(e.clone())
+    v.push(f.clone())
+    v.push(g.clone())
+    v.push(h.clone())
+    v
+}
+
+pub fn av9(a: str, b: str, c: str, d: str, e: str, f: str, g: str, h: str, i2: str) -> Vec<str> {
+    let v: Vec<str> = Vec.new()
+    v.push(a.clone())
+    v.push(b.clone())
+    v.push(c.clone())
+    v.push(d.clone())
+    v.push(e.clone())
+    v.push(f.clone())
+    v.push(g.clone())
+    v.push(h.clone())
+    v.push(i2.clone())
+    v
+}
+
+pub struct ShellOut {
+    ok: bool,
+    out: str,
+    err: str,
+}
+
+pub fn exit_zero(st: std.sys.Exit) -> bool {
+    match st {
+        std.sys.Exit.Code { code } => code == 0u8,
+        _ => false,
+    }
+}
+
+pub fn io_fail_msg(move err: std.sys.IoError, prog: str) -> str {
+    let std.sys.IoError { kind, .. } = err
+    match kind {
+        std.sys.IoKind.NotFound => "${prog} is not installed",
+        k => "${k}",
+    }
+}
+
+pub fn make_command(argv: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(argv[0])
+    let i = 1u64
+    while i < argv.len() {
+        std.sys.arg(mut cmd, argv[i])
+        i = i + 1u64
+    }
+    cmd
+}
+
+pub fn shell_run(argv: Vec<str>) -> ShellOut needs { std.sys.Process } {
+    let prog = argv[0].clone()
+    let cmd = make_command(argv)
+    match try std.sys.Process.run_status(cmd) {
+        .Ok(o) => ShellOut { ok: exit_zero(o.status), out: trim_owned(o.stdout), err: trim_owned(o.stderr) },
+        .Err(err) => ShellOut { ok: false, out: "", err: io_fail_msg(move err, prog) },
+    }
+}
+
+pub fn shell_run_stdin(argv: Vec<str>, stdin: str) -> ShellOut needs { std.sys.Process } {
+    let prog = argv[0].clone()
+    let cmd = make_command(argv)
+    match try std.sys.spawn_stdin(cmd) {
+        .Err(err) => ShellOut { ok: false, out: "", err: io_fail_msg(move err, prog) },
+        .Ok(child) => {
+            match try std.sys.PipeChild.write_all(mut child, stdin) {
+                .Err(err) => {
+                    std.sys.PipeChild.abort(move child)
+                    ShellOut { ok: false, out: "", err: io_fail_msg(move err, prog) }
+                },
+                .Ok(_) => match try std.sys.PipeChild.close(move child) {
+                    .Ok(o) => ShellOut { ok: exit_zero(o.status), out: trim_owned(o.stdout), err: trim_owned(o.stderr) },
+                    .Err(err) => ShellOut { ok: false, out: "", err: io_fail_msg(move err, prog) },
+                },
+            }
+        },
+    }
+}
+
+pub fn shell_bang(argv: Vec<str>) -> str needs { std.sys.Process } fails { Failure } {
+    shell_bang_stdin(argv, "")?
+}
+
+pub fn shell_bang_stdin(argv: Vec<str>, stdin: str) -> str needs { std.sys.Process } fails { Failure } {
+    let r = if stdin.is_empty() { shell_run(argv) } else { shell_run_stdin(argv, stdin) }
+    if !r.ok {
+        let tail = if r.err.is_empty() { r.out.clone() } else { r.err.clone() }
+        let n = if argv.len() < 3u64 { argv.len() } else { 3u64 }
+        let head: Vec<str> = Vec.new()
+        let i = 0u64
+        while i < n {
+            head.push(argv[i].clone())
+            i = i + 1u64
+        }
+        let joined = join_str(head, " ")
+        fail Failure { message: "$joined failed: $tail" }
+    }
+    r.out.clone()
+}
+
+pub fn y_resolved(d: yaml.Doc, node: yaml.NodeId) -> Option<yaml.NodeId> {
+    d.resolve(node)
+}
+
+pub fn y_kind(d: yaml.Doc, node: yaml.NodeId) -> yaml.NodeKind {
+    match d.resolve(node) {
+        .Some(r) => d.kind(r),
+        .None => yaml.NodeKind.Scalar,
+    }
+}
+
+pub fn y_has(d: yaml.Doc, parent: Option<yaml.NodeId>, key: str) -> bool {
+    let .Some(p) = parent else { return false }
+    let .Some(r) = d.resolve(p) else { return false }
+    match d.get(r, key) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+pub fn y_get(d: yaml.Doc, parent: Option<yaml.NodeId>, key: str) -> Option<yaml.NodeId> {
+    let .Some(p) = parent else { return .None }
+    let .Some(r) = d.resolve(p) else { return .None }
+    match d.get(r, key) {
+        .Some(v) => d.resolve(v),
+        .None => .None,
+    }
+}
+
+pub fn y_str(d: yaml.Doc, node: Option<yaml.NodeId>) -> Option<str> {
+    let .Some(n) = node else { return .None }
+    let .Some(r) = d.resolve(n) else { return .None }
+    if d.kind(r) != yaml.NodeKind.Scalar { return .None }
+    if d.is_null(r) { return .None }
+    d.as_str(r)
+}
+
+pub fn y_str_or(d: yaml.Doc, node: Option<yaml.NodeId>, fallback: str) -> str {
+    match y_str(d, node) {
+        .Some(s) => s,
+        .None => fallback.clone(),
+    }
+}
+
+pub fn y_is_null(d: yaml.Doc, node: Option<yaml.NodeId>) -> bool {
+    let .Some(n) = node else { return true }
+    let .Some(r) = d.resolve(n) else { return true }
+    d.is_null(r)
+}
+
+pub fn y_is_bool_false(d: yaml.Doc, node: Option<yaml.NodeId>) -> bool {
+    let .Some(n) = node else { return false }
+    let .Some(r) = d.resolve(n) else { return false }
+    if d.kind(r) != yaml.NodeKind.Scalar { return false }
+    match d.as_bool(r) {
+        .Some(b) => !b,
+        .None => false,
+    }
+}
+
+pub fn y_items(d: yaml.Doc, node: Option<yaml.NodeId>) -> Vec<yaml.NodeId> {
+    let out: Vec<yaml.NodeId> = Vec.new()
+    let .Some(n) = node else { return out }
+    let .Some(r) = d.resolve(n) else { return out }
+    if d.is_null(r) { return out }
+    match d.kind(r) {
+        yaml.NodeKind.Seq => {
+            let count = d.child_count(r)
+            let i = 0u64
+            while i < count {
+                match d.at(r, i) {
+                    .Some(c) => match d.resolve(c) {
+                        .Some(cr) => out.push(cr),
+                        .None => out.push(c),
+                    },
+                    .None => (),
+                }
+                i = i + 1u64
+            }
+            out
+        },
+        yaml.NodeKind.Scalar => {
+            out.push(r)
+            out
+        },
+        _ => out,
+    }
+}
+
+pub fn y_str_list(d: yaml.Doc, node: Option<yaml.NodeId>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for item in y_items(d, node) {
+        match y_str(d, .Some(item)) {
+            .Some(s) => out.push(s),
+            .None => (),
+        }
+    }
+    out
+}
+
+pub fn y_pairs(d: yaml.Doc, node: Option<yaml.NodeId>) -> Vec<(str, yaml.NodeId)> {
+    let out: Vec<(str, yaml.NodeId)> = Vec.new()
+    let .Some(n) = node else { return out }
+    let .Some(r) = d.resolve(n) else { return out }
+    if d.kind(r) != yaml.NodeKind.Map { return out }
+    let count = d.pair_count(r)
+    let i = 0u64
+    while i < count {
+        match d.at(r, i * 2u64) {
+            .Some(k) => {
+                let kr = match d.resolve(k) { .Some(x) => x, .None => k }
+                match y_str(d, .Some(kr)) {
+                    .Some(ks) => match d.at(r, i * 2u64 + 1u64) {
+                        .Some(v) => match d.resolve(v) {
+                            .Some(vr) => out.push((ks, vr)),
+                            .None => out.push((ks, v)),
+                        },
+                        .None => (),
+                    },
+                    .None => (),
+                }
+            },
+            .None => (),
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+pub fn load_yaml(path: str, text: str) -> (yaml.Doc, Option<yaml.NodeId>) fails { Failure } {
+    let doc = match try yaml.parse(text) {
+        .Ok(d) => d,
+        .Err(e) => fail Failure { message: "Cannot read $path: ${e}" },
+    }
+    match doc.root_id() {
+        .None => (doc, .None),
+        .Some(r) => {
+            let rr = match doc.resolve(r) {
+                .Some(x) => x,
+                .None => r,
+            }
+            if doc.kind(rr) != yaml.NodeKind.Map {
+                if d_is_null_scalar(doc, rr) { return (doc, .None) }
+                fail Failure { message: "$path is not a YAML mapping" }
+            }
+            (doc, .Some(rr))
+        },
+    }
+}
+
+pub fn d_is_null_scalar(d: yaml.Doc, node: yaml.NodeId) -> bool {
+    d.kind(node) == yaml.NodeKind.Scalar && d.is_null(node)
+}
+
+pub fn env_files() -> Vec<str> {
+    av2(".env.deploy", ".env.production")
+}
+
+pub fn stack_files() -> Vec<str> {
+    av7("config/deploy.yml", "Dockerfile", "go.mod", "Gemfile", "package.json", "requirements.txt", "pyproject.toml")
+}
+
+pub struct Repo {
+    root: str,
+    name_with_owner: str,
+    branch_name: str,
+}
+
+pub fn Repo.name(r: Repo) -> str {
+    ascii_lower(r.name_with_owner)
+}
+
+pub fn Repo.app(r: Repo) -> str {
+    let parts = r.name().split("/")
+    parts[parts.len() - 1u64].clone()
+}
+
+pub fn Repo.image(r: Repo) -> str {
+    "${r.name()}/app"
+}
+
+pub fn repo_new(root: str) -> Repo needs { std.sys.Process } fails { Failure } {
+    let text = shell_bang(av5("gh", "repo", "view", "--json", "nameWithOwner,defaultBranchRef"))?
+    let cur = std.json.Cursor.new(text)
+    let full = try { cur.field("nameWithOwner").as_str()? } catch {
+        std.json.Bad { .. } => fail Failure { message: "Cannot parse gh repo view output" },
+    }
+    let br = try { cur.field("defaultBranchRef").field("name").as_str()? } catch {
+        std.json.Bad { .. } => "",
+    }
+    Repo {
+        root: root.clone(),
+        name_with_owner: full,
+        branch_name: if br.is_empty() { "main" } else { br },
+    }
+}
+
+pub fn first_worktree_path(text: str) -> Option<str> {
+    for line in text.lines() {
+        if line.starts_with("worktree ") {
+            return .Some(line[9..line.len()].clone())
+        }
+    }
+    .None
+}
+
+pub fn repo_env_file(root: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } fails { Failure } {
+    let text = shell_bang(av4("git", "worktree", "list", "--porcelain"))?
+    let main_path = first_worktree_path(text)
+    let dirs: Vec<str> = Vec.new()
+    dirs.push(root.clone())
+    match main_path {
+        .Some(m) => {
+            if m != root { dirs.push(m) }
+        },
+        .None => (),
+    }
+    for d in dirs {
+        for f in env_files() {
+            let p = std.path.join(d, f)
+            if fs_exists(p) { return .Some(p) }
+        }
+    }
+    .None
+}
+
+pub fn repo_github_secrets(r: Repo) -> Vec<str> needs { std.sys.Process } fails { Failure } {
+    let out = shell_bang(av9("gh", "secret", "list", "-R", r.name(), "--json", "name", "-q", ".[].name"))?
+    let names: Vec<str> = Vec.new()
+    for line in out.lines() {
+        names.push(line.clone())
+    }
+    names
+}
+
+pub fn list_workflows(root: str, branch: str) -> Vec<Workflow> needs { std.sys.Fs } fails { Failure } {
+    let names = sort_strs(fs_list_names(rp(root, ".github/workflows")))
+    let out: Vec<Workflow> = Vec.new()
+    for n in names {
+        if n.ends_with(".yml") || n.ends_with(".yaml") {
+            let rel = ".github/workflows/$n"
+            let text = fs_read_or_fail(rp(root, rel), rel)?
+            out.push(Workflow { path: rel, text: text, branch: branch.clone(), root: root.clone() })
+        }
+    }
+    out
+}
+
+pub fn digit_value(b: u8) -> u64 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_u64() }
+    if b >= 97u8 && b <= 102u8 { return (b - 97u8).to_u64() + 10u64 }
+    if b >= 65u8 && b <= 70u8 { return (b - 65u8).to_u64() + 10u64 }
+    1000u64
+}
+
+pub fn parse_ruby_integer(s: str) -> Option<i64> {
+    let t = trim_owned(s)
+    if t.is_empty() { return .None }
+    let neg = false
+    let body_start = 0u64
+    if t.byte(0) == 45u8 {
+        neg = true
+        body_start = 1u64
+    }
+    if t.byte(0) == 43u8 { body_start = 1u64 }
+    if body_start >= t.len() { return .None }
+    let rest = t[body_start..t.len()]
+    let radix = 10u64
+    let dstart = 0u64
+    if rest.len() >= 2u64 && rest.byte(0) == 48u8 {
+        let c1 = rest.byte(1)
+        if c1 == 120u8 || c1 == 88u8 {
+            radix = 16u64
+            dstart = 2u64
+        }
+        if c1 == 111u8 || c1 == 79u8 {
+            radix = 8u64
+            dstart = 2u64
+        }
+        if c1 == 98u8 || c1 == 66u8 {
+            radix = 2u64
+            dstart = 2u64
+        }
+        if radix == 10u64 {
+            radix = 8u64
+        }
+    }
+    let acc = 0u64
+    let seen_digit = false
+    let prev_us = false
+    let i = dstart
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if b == 95u8 {
+            if !seen_digit || prev_us || i + 1u64 >= rest.len() { return .None }
+            prev_us = true
+            i = i + 1u64
+            continue
+        }
+        let dv = digit_value(b)
+        if dv >= radix { return .None }
+        if acc > (18446744073709551615u64 - dv) / radix { return .None }
+        acc = acc * radix + dv
+        seen_digit = true
+        prev_us = false
+        i = i + 1u64
+    }
+    if !seen_digit { return .None }
+    if neg {
+        if acc == 9223372036854775808u64 { return .Some(-9223372036854775807i64 - 1i64) }
+        if acc > 9223372036854775808u64 { return .None }
+        return .Some(0i64 - acc.to_i64())
+    }
+    if acc > 9223372036854775807u64 { return .None }
+    .Some(acc.to_i64())
+}
+
+pub struct ParsedArgs {
+    help: bool,
+    command: Option<str>,
+    extra: Vec<str>,
+    domain: Option<str>,
+    port: Option<i64>,
+    env_file: Option<str>,
+}
+
+pub fn match_long(name: str) -> Option<str> {
+    let known = av4("domain", "port", "env-file", "help")
+    for k in known {
+        if k == name { return .Some(k.clone()) }
+    }
+    if name.is_empty() { return .None }
+    let found: Option<str> = .None
+    for k in known {
+        if k.starts_with(name) {
+            match found {
+                .Some(_) => return .None,
+                .None => found = .Some(k.clone()),
+            }
+        }
+    }
+    found
+}
+
+pub fn help_parsed() -> ParsedArgs {
+    ParsedArgs {
+        help: true,
+        command: .None,
+        extra: Vec.new(),
+        domain: .None,
+        port: .None,
+        env_file: .None,
+    }
+}
+
+pub fn parse_args(args: Vec<str>) -> Result<ParsedArgs, str> {
+    let positionals: Vec<str> = Vec.new()
+    let domain: Option<str> = .None
+    let port: Option<i64> = .None
+    let env_file: Option<str> = .None
+    let end_opts = false
+    let i = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        i = i + 1u64
+        if end_opts {
+            positionals.push(a)
+        } else if a == "--" {
+            end_opts = true
+        } else if a == "-h" {
+            return .Ok(help_parsed())
+        } else if a.starts_with("--") && a.len() > 2u64 {
+            let body = a[2..a.len()]
+            let eq_at: Option<u64> = .None
+            let j = 0u64
+            while j < body.len() {
+                if body.byte(j) == 61u8 {
+                    eq_at = .Some(j)
+                    break
+                }
+                j = j + 1u64
+            }
+            let name: str = match eq_at {
+                .Some(e) => body[0..e].clone(),
+                .None => body.clone(),
+            }
+            match match_long(name.clone()) {
+                .None => return .Err("invalid option: $a"),
+                .Some(canon) => {
+                    if canon == "help" {
+                        match eq_at {
+                            .Some(_) => return .Err("invalid option: $a"),
+                            .None => return .Ok(help_parsed()),
+                        }
+                    }
+                    let value: str = match eq_at {
+                        .Some(e) => body[e + 1u64..body.len()].clone(),
+                        .None => {
+                            if i >= args.len() { return .Err("missing argument: --$name") }
+                            let v = args[i].clone()
+                            i = i + 1u64
+                            v
+                        },
+                    }
+                    if canon == "domain" { domain = .Some(value.clone()) }
+                    if canon == "env-file" { env_file = .Some(value.clone()) }
+                    if canon == "port" {
+                        match parse_ruby_integer(value.clone()) {
+                            .Some(n) => port = .Some(n),
+                            .None => return .Err("invalid argument: --$name $value"),
+                        }
+                    }
+                },
+            }
+        } else if a.starts_with("-") && a != "-" {
+            if a.len() > 1u64 && a.byte(1) == 104u8 {
+                return .Ok(help_parsed())
+            }
+            return .Err("invalid option: $a")
+        } else {
+            positionals.push(a)
+        }
+    }
+    let command: Option<str> = if positionals.is_empty() { .None } else { .Some(positionals[0].clone()) }
+    let extra: Vec<str> = Vec.new()
+    let j = 1u64
+    while j < positionals.len() {
+        extra.push(positionals[j].clone())
+        j = j + 1u64
+    }
+    .Ok(ParsedArgs {
+        help: false,
+        command: command,
+        extra: extra,
+        domain: domain,
+        port: port,
+        env_file: env_file,
+    })
+}
+
+pub fn expand_path(p: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if p == "~" {
+        match std.sys.Env.var("HOME") {
+            .Some(h) => return std.path.normalize(h),
+            .None => (),
+        }
+    }
+    if p.starts_with("~/") {
+        let home: str = match std.sys.Env.var("HOME") {
+            .Some(h) => h,
+            .None => "",
+        }
+        return std.path.normalize(std.path.join(home, p[2..p.len()].clone()))
+    }
+    if p.starts_with("/") {
+        return std.path.normalize(p)
+    }
+    let cwd = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => "." }
+    std.path.normalize(std.path.join(cwd, p))
+}
+
+pub fn flush_printer(move p: Printer) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(p.text)? } catch { std.sys.IoError { .. } => () }
+}
+
+pub fn dispatch(command: str, domain: Option<str>, port: Option<i64>, env_file: Option<str>, mut p: Printer) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Dns } fails { Failure } {
+    let root = shell_bang(av3("git", "rev-parse", "--show-toplevel"))?
+    if command == "init" {
+        let init = init_new(root, domain, port, env_file)?
+        init_run(mut init, mut p)?
+    } else if command == "doctor" {
+        doctor_run(mut p, root)?
+    } else {
+        fail Failure { message: "Unknown command: $command. Try solarbeam --help" }
+    }
+}
+
+pub fn run_cli() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Dns } {
+    let args = std.os.args()
+    let parsed = match parse_args(args) {
+        .Ok(pv) => pv,
+        .Err(msg) => {
+            std.sys.Stdio.eprintln("solarbeam: $msg")
+            return 1u8
+        },
+    }
+    if parsed.help {
+        try { std.sys.Stdio.write_out(HELP_TEXT)? } catch { std.sys.IoError { .. } => () }
+        return 0u8
+    }
+    let ParsedArgs { help: _, command, extra, domain, port, env_file } = parsed
+    let .Some(cmd) = command else {
+        try { std.sys.Stdio.write_out(HELP_TEXT)? } catch { std.sys.IoError { .. } => () }
+        return 0u8
+    }
+    if !extra.is_empty() {
+        let joined = join_str(extra, " ")
+        std.sys.Stdio.eprintln("solarbeam: Unknown arguments: $joined")
+        return 1u8
+    }
+    let env_abs: Option<str> = match env_file {
+        .Some(f) => .Some(expand_path(f)),
+        .None => .None,
+    }
+    let printer = Printer { text: "", failures: 0u64 }
+    match try dispatch(cmd, domain, port, env_abs, mut printer) {
+        .Err(f) => {
+            std.sys.Stdio.eprintln("solarbeam: ${f.message}")
+            flush_printer(move printer)
+            1u8
+        },
+        .Ok(ok) => {
+            flush_printer(move printer)
+            if ok { 0u8 } else { 1u8 }
+        },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run_cli()
+    }
+}

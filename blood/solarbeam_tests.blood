@@ -1,0 +1,391 @@
+namespace solarbeam
+
+pub fn wf_of(text: str) -> Workflow {
+    Workflow { path: "ci.yml", text: text.clone(), branch: "main", root: "" }
+}
+
+pub fn problems_join(text: str, build_secrets: bool) -> str {
+    match try wf_problems(wf_of(text), build_secrets) {
+        .Ok(p) => join_str(p, "\n"),
+        .Err(_) => "ERR",
+    }
+}
+
+pub fn doubts_join(text: str) -> str {
+    match try wf_doubts(wf_of(text)) {
+        .Ok(p) => join_str(p, "\n"),
+        .Err(_) => "ERR",
+    }
+}
+
+pub fn with_deploy_text(text: str, build_secrets: bool) -> Option<str> {
+    match wf_with_deploy(wf_of(text), build_secrets) {
+        .Some(w) => .Some(w.text),
+        .None => .None,
+    }
+}
+
+pub fn deploy_needs_of(text: str) -> Vec<str> {
+    let (d, r) = match try wf_load(wf_of(text)) {
+        .Ok(v) => v,
+        .Err(_) => return Vec.new(),
+    }
+    wf_needs(d, wf_deploy_job(d, r))
+}
+
+pub fn runs_on_push_of(trigger: str) -> bool {
+    match try wf_runs_on_push(wf_of("on: $trigger\njobs: {}\n")) {
+        .Ok(b) => b,
+        .Err(_) => false,
+    }
+}
+
+test "condition on push" {
+    assert cond_on_push("github.event_name == 'pull_request'", "main") == .Some(false)
+    assert cond_on_push("$${{ github.event_name == 'pull_request' && github.actor != 'bot' }}", "main") == .Some(false)
+    assert cond_on_push("github.ref != 'refs/heads/main'", "main") == .Some(false)
+    assert cond_on_push("github.ref_name == 'main' || github.event_name == 'pull_request'", "main") == .Some(true)
+    assert cond_on_push("github.actor != 'bot'", "main") == .None
+    assert cond_on_push("contains(github.actor, 'x') && github.event_name != 'push'", "main") == .Some(false)
+    assert cond_on_push("!(github.event_name == 'pull_request' || github.event_name == 'push' || github.ref_name == 'x')", "main") == .None
+    assert cond_on_push("true", "main") == .Some(true)
+    assert cond_on_push("false", "main") == .Some(false)
+    assert cond_on_push("always()", "main") == .Some(true)
+    assert cond_on_push("failure()", "main") == .Some(false)
+    assert cond_on_push("!failure()", "main") == .Some(true)
+    assert cond_on_push("!cancelled()", "main") == .Some(true)
+    assert cond_on_push("success()", "main") == .Some(true)
+    assert cond_on_push("github.event_name == 'push'", "main") == .Some(true)
+    assert cond_on_push("foo(bar())", "main") == .None
+    assert cond_on_push("", "main") == .None
+}
+
+test "which workflows run on a push to main" {
+    assert runs_on_push_of("push") == true
+    assert runs_on_push_of("[push, pull_request]") == true
+    assert runs_on_push_of("pull_request") == false
+    assert runs_on_push_of("{push: }") == true
+    assert runs_on_push_of("{push: {branches: main}}") == true
+    assert runs_on_push_of("{push: {branches: ['**']}}") == true
+    assert runs_on_push_of("{push: {branches: ['ma*']}}") == true
+    assert runs_on_push_of("{push: {branches: ['*/x']}}") == false
+    assert runs_on_push_of("{push: {branches: ['**', '!main']}}") == false
+    assert runs_on_push_of("{push: {branches: ['release-[0-9]+']}}") == false
+    assert runs_on_push_of("{push: {branches-ignore: [main]}}") == false
+    assert runs_on_push_of("{push: {branches-ignore: ['dev/**']}}") == true
+    assert runs_on_push_of("{push: {tags: ['v*']}}") == false
+}
+
+test "glob matching" {
+    assert glob_match("**", "main")
+    assert glob_match("ma*", "main")
+    assert glob_match("**/x", "a/b/x")
+    assert !glob_match("*/x", "a/b/x")
+    assert glob_match("release-[0-9]+", "release-123")
+    assert !glob_match("release-[0-9]+", "release-")
+    assert glob_match("v?.?", "v.")
+    assert !glob_match("v?.?", "v1.2")
+    assert glob_match("[abc", "[abc")
+    assert glob_match("[abc", "x") == false
+}
+
+test "skipped check is a problem and uncertain one a doubt" {
+    let deploy = "on: push\npermissions: write-all\njobs:\n  preview:\n    if: %s\n  deploy:\n    needs: preview\n    uses: husseymarcos/solarbeam/.github/workflows/deploy.yml@main\n    secrets: inherit\n"
+    let skipped_text = replace_all(deploy, "%s", "github.event_name == 'pull_request'")
+    assert problems_join(skipped_text, false).contains("waits for preview")
+    let uncertain = replace_all(deploy, "%s", "github.actor != 'bot'")
+    let uncertain_problems = problems_join(uncertain, false)
+    assert uncertain_problems == ""
+    assert doubts_join(uncertain).contains("if preview is ever skipped")
+    let no_needs = replace_all(uncertain, "    needs: preview\n", "")
+    assert doubts_join(no_needs).contains("does not wait for preview")
+}
+
+test "nothing may cancel a deploy" {
+    let header = "on: push\npermissions: write-all\nconcurrency: "
+    let footer = "\njobs:\n  deploy:\n    uses: husseymarcos/solarbeam/.github/workflows/deploy.yml@main\n    secrets: inherit\n"
+    assert problems_join("$header$footer", false) == ""
+    assert problems_join("${header}{ group: ci, cancel-in-progress: false }$footer", false) == ""
+    assert problems_join("${header}{ group: ci, cancel-in-progress: true }$footer", false).contains("cancel-in-progress")
+    assert problems_join("${header}{ group: \"ci-$${{ github.ref }}\", cancel-in-progress: true }$footer", false).contains("cancel-in-progress")
+    assert problems_join("${header}{ group: ci, cancel-in-progress: \"$${{ github.event_name == 'pull_request' }}\" }$footer", false).contains("concurrency group")
+    assert problems_join("${header}{ group: \"ci-$${{ github.ref }}\", cancel-in-progress: \"$${{ github.event_name == 'pull_request' }}\" }$footer", false) == ""
+    assert problems_join("${header}{ group: \"$${{ github.head_ref || github.run_id }}\", cancel-in-progress: true }$footer", false) == ""
+    let job_level = "on: push\npermissions: write-all\njobs:\n  deploy:\n    uses: husseymarcos/solarbeam/.github/workflows/deploy.yml@main\n    secrets: inherit\n    concurrency: { group: x, cancel-in-progress: true }\n"
+    assert problems_join(job_level, false).contains("cancel-in-progress")
+}
+
+test "extending makes concurrency safe or gives up" {
+    let jobs = "jobs:\n  test:\n    runs-on: x\n"
+    let block = "on: push\nconcurrency:\n  group: \"ci\" # all\n  cancel-in-progress: true # newest wins\n$jobs"
+    let text = match with_deploy_text(block, false) {
+        .Some(t) => t,
+        .None => "",
+    }
+    assert text.contains("group: \"ci-$${{ github.ref }}\" # all\n")
+    assert text.contains("cancel-in-progress: $${{ github.event_name == 'pull_request' }} # newest wins\n")
+    assert with_deploy_text("on: push\nconcurrency: { group: ci, cancel-in-progress: true }\n$jobs", false).is_none()
+    assert with_deploy_text("on: push\n${jobs}  deploy:\n    runs-on: x\n", false).is_none()
+}
+
+test "prebuilt image must come from a waited-for build" {
+    let text = match with_deploy_text("on: push\njobs:\n  test:\n    runs-on: x\n", false) {
+        .Some(t) => t,
+        .None => "",
+    }
+    assert problems_join(text, false) == ""
+    let dropped = replace_all(text, ", kamal-image]", "]")
+    assert problems_join(dropped, false).contains("must wait for a job that calls build.yml")
+    assert problems_join(text, true).contains("the build needs the app's secrets")
+}
+
+test "deploy waits only for checks that run on main" {
+    let cases: Vec<(str, bool)> = Vec.new()
+    cases.push(("github.event_name == 'pull_request'", false))
+    cases.push(("$${{ github.event_name == 'pull_request' && github.actor != 'bot' }}", false))
+    cases.push(("github.ref != 'refs/heads/main'", false))
+    cases.push(("github.ref_name == 'main' || github.event_name == 'pull_request'", true))
+    cases.push(("github.actor != 'bot'", true))
+    cases.push(("contains(github.actor, 'x') && github.event_name != 'push'", false))
+    cases.push(("!(github.event_name == 'pull_request' || github.event_name == 'push' || github.ref_name == 'x')", true))
+    for c in cases {
+        let ci = "on: push\njobs:\n  test:\n    runs-on: x\n  extra:\n    if: \"${c.0}\"\n  after:\n    needs: extra\n"
+        let extended = match with_deploy_text(ci, false) {
+            .Some(t) => t,
+            .None => "",
+        }
+        let needs = deploy_needs_of(extended)
+        if c.1 {
+            assert vec_str_eq(needs, av4("test", "extra", "after", "kamal-image"))
+        } else {
+            assert vec_str_eq(needs, av2("test", "kamal-image"))
+        }
+    }
+}
+
+pub fn parse_err(args: Vec<str>) -> str {
+    match parse_args(args) {
+        .Ok(_) => "OK",
+        .Err(m) => m,
+    }
+}
+
+pub fn env_or(env: Vec<(str, str)>, name: str) -> str {
+    match env_get(env, name) {
+        .Some(v) => v,
+        .None => "<missing>",
+    }
+}
+
+test "env file parsing" {
+    let env = match try env_parse("APP_KEY=\"base64:a=b\"\nMAIL_KEY=re_123 # mail\nEMPTY=\nPLAIN=value\n# comment\nNOT AN ASSIGNMENT\n  export EXP=ok\nSPACED = nope\n") {
+        .Ok(e) => e,
+        .Err(_) => Vec.new(),
+    }
+    assert env_or(env, "APP_KEY") == "base64:a=b"
+    assert env_or(env, "MAIL_KEY") == "re_123"
+    assert env_or(env, "EMPTY") == ""
+    assert env_or(env, "PLAIN") == "value"
+    assert env_or(env, "EXP") == "ok"
+    assert env_or(env, "SPACED") == "<missing>"
+    assert vec_str_eq(env_keys(env), av5("APP_KEY", "MAIL_KEY", "EMPTY", "PLAIN", "EXP"))
+}
+
+test "env file multiline values" {
+    let text = "PEM=\"-----BEGIN KEY-----\nMIIEabc==\n-----END KEY-----\" # mine\nLAST=1\n"
+    let env = match try env_parse(text) {
+        .Ok(e) => e,
+        .Err(_) => Vec.new(),
+    }
+    assert env_or(env, "PEM") == "-----BEGIN KEY-----\nMIIEabc==\n-----END KEY-----"
+    assert env_or(env, "LAST") == "1"
+    let broken = match try env_parse("PEM=\"never closed\n") {
+        .Ok(_) => "",
+        .Err(f) => f.message,
+    }
+    assert broken == "The value of PEM opens a quote that never closes"
+}
+
+test "env fallback detection" {
+    assert env_fallback_ok("A", "$(printenv A || grep -m1 '^A=' .env.production | cut -d= -f2-)")
+    assert env_fallback_ok("B", "$${B:-$(grep '^B=' .env.production)}")
+    assert !env_fallback_ok("C", "$(grep '^C=' .env.production)")
+}
+
+test "deploy config template" {
+    let repo = Repo { root: "", name_with_owner: "Acme/MyApp", branch_name: "main" }
+    let text = dc_template(repo, "myapp.invalid", "8000", av2("APP_KEY", "MAIL_KEY"))
+    assert text.contains("service: myapp\n")
+    assert text.contains("image: acme/myapp/app\n")
+    assert text.contains("host: myapp.invalid\n")
+    assert text.contains("app_port: 8000\n")
+    assert text.contains("username: acme\n")
+    assert text.contains("        - APP_KEY\n        - MAIL_KEY\n")
+    assert text.contains("type: <%= ENV[\"GITHUB_ACTIONS\"] && \"gha\" || \"registry\" %>\n")
+    assert text.ends_with("    parallel_roles: true\n\nenv:\n    secret:\n        - APP_KEY\n        - MAIL_KEY\n")
+    let dotted = Repo { root: "", name_with_owner: "Acme/My.App", branch_name: "main" }
+    assert dc_template(dotted, "x.invalid", "80", Vec.new()).contains("service: my-app\n")
+}
+
+test "deploy config problems from yaml" {
+    let text = "image: acme/myapp\nservers:\n  web:\n    - 100.95.17.80\nregistry:\n  password: [GHCR_TOKEN]\nproxy:\n  host: myapp.invalid\n"
+    let (d, r) = match try load_yaml("config/deploy.yml", text) {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    let probs = join_str(dc_problems_from(d, r), "\n")
+    assert probs.contains("not 100.95.17.80")
+    assert probs.contains("registry.password")
+    let good = "service: myapp\nimage: acme/myapp/app\nservers: [bulbasaur]\nregistry:\n  password: [KAMAL_REGISTRY_PASSWORD]\nproxy:\n  host: myapp.invalid\n"
+    let (d2, r2) = match try load_yaml("config/deploy.yml", good) {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    assert dc_problems_from(d2, r2).is_empty()
+    assert vec_str_eq(dc_domains_from(d2, r2), av1("myapp.invalid"))
+}
+
+test "load yaml rejects non mappings" {
+    let seq_msg = match try load_yaml("config/deploy.yml", "- a\n") {
+        .Ok(_) => "",
+        .Err(f) => f.message,
+    }
+    assert seq_msg == "config/deploy.yml is not a YAML mapping"
+    let bad_msg = match try load_yaml("config/deploy.yml", "a: [\n") {
+        .Ok(_) => "",
+        .Err(f) => f.message,
+    }
+    assert bad_msg.starts_with("Cannot read config/deploy.yml:")
+    let empty_msg = match try load_yaml("config/deploy.yml", "") {
+        .Ok(_) => "ok",
+        .Err(f) => f.message,
+    }
+    assert empty_msg == "ok"
+}
+
+test "secret names from config yaml" {
+    let text = "service: x\nservers:\n  web:\n    hosts: [bulbasaur]\n    env:\n      secret: [DB_PASSWORD:MAIN_PASSWORD, PLAIN]\n      tags:\n        blue:\n          secret: [TAGGED]\nenv:\n  secret:\n    - TOP\nbuilder:\n  secrets: [BUILD_IT]\n"
+    let (d, r) = match try load_yaml("config/deploy.yml", text) {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    let names = dc_secret_names_from(d, r)
+    assert contains_str(names, "MAIN_PASSWORD")
+    assert contains_str(names, "PLAIN")
+    assert contains_str(names, "TAGGED")
+    assert contains_str(names, "TOP")
+    assert contains_str(names, "BUILD_IT")
+    assert !contains_str(names, "DB_PASSWORD")
+}
+
+test "ruby integer parsing" {
+    assert parse_ruby_integer("8000") == .Some(8000i64)
+    assert parse_ruby_integer("0x10") == .Some(16i64)
+    assert parse_ruby_integer("010") == .Some(8i64)
+    assert parse_ruby_integer(" 42 ") == .Some(42i64)
+    assert parse_ruby_integer("-1") == .Some(-1i64)
+    assert parse_ruby_integer("abc") == .None
+    assert parse_ruby_integer("8_000") == .Some(8000i64)
+    assert parse_ruby_integer("") == .None
+    assert parse_ruby_integer("12x") == .None
+}
+
+test "argument parsing" {
+    let help = match parse_args(av1("--help")) {
+        .Ok(p) => p.help,
+        .Err(_) => false,
+    }
+    assert help
+    assert parse_err(av1("--bogus")) == "invalid option: --bogus"
+    assert parse_err(av1("--port")) == "missing argument: --port"
+    assert parse_err(av3("--port", "abc", "init")) == "invalid argument: --port abc"
+    assert parse_err(av2("--por", "abc")) == "invalid argument: --por abc"
+    assert parse_err(av1("-xyz")) == "invalid option: -xyz"
+    let parsed = match parse_args(av4("--por=8000", "--domain", "x.invalid", "doctor")) {
+        .Ok(p) => p,
+        .Err(_) => help_parsed(),
+    }
+    match parsed.port {
+        .Some(n) => assert n == 8000i64,
+        .None => assert false,
+    }
+    match parsed.domain.clone() {
+        .Some(dv) => assert dv == "x.invalid",
+        .None => assert false,
+    }
+    match parsed.command.clone() {
+        .Some(cv) => assert cv == "doctor",
+        .None => assert false,
+    }
+}
+
+test "small helpers" {
+    assert replace_all("a  b  c", "  ", "/") == "a/b/c"
+    assert replace_all("aaa", "aa", "b") == "ba"
+    assert expose_port("EXPOSE 8000") == .Some("8000")
+    assert expose_port("expose  80") == .Some("80")
+    assert expose_port("FROM scratch") == .None
+    assert expose_port("EXPOSE") == .None
+    assert valid_capital_name("APP_KEY")
+    assert valid_capital_name("_A1")
+    assert !valid_capital_name("app_key")
+    assert !valid_capital_name("1APP")
+    assert !valid_capital_name("")
+    assert ascii_upper("app_key") == "APP_KEY"
+    assert ascii_lower("AcMe") == "acme"
+    assert split_colon_last("DB:MAIN") == "MAIN"
+    assert split_colon_last("PLAIN") == "PLAIN"
+}
+
+test "workflow template round trip" {
+    let text = wf_template("main")
+    assert text.contains("branches: [main]")
+    let w = wf_of(text)
+    let (d, r) = match try wf_load(w) {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    let jobs = wf_jobs(d, r)
+    assert jobs.len() == 1u64
+    assert jobs[0].0 == "deploy"
+    assert !y_has(d, .Some(jobs[0].1), "with")
+    assert problems_join(text, false) == ""
+}
+
+test "doctor problems from files on disk" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("sb")?
+        let root = t.path()
+        let res = try {
+            fs_write_file(rp(root, "config/deploy.yml"), "config/deploy.yml", "image: acme/myapp\nservers:\n  web:\n    - 100.95.17.80\nregistry:\n  password: [GHCR_TOKEN]\nproxy:\n  host: myapp.invalid\n")?
+            fs_write_file(rp(root, ".kamal/secrets"), ".kamal/secrets", "GHCR_TOKEN=$(grep GHCR_TOKEN .env.deploy)\n")?
+            fs_write_file(rp(root, ".github/workflows/ci.yml"), ".github/workflows/ci.yml", "on: { push: { branches: [main] } }\nconcurrency: { group: ci, cancel-in-progress: true }\njobs:\n  deploy:\n    uses: husseymarcos/solarbeam/.github/workflows/deploy.yml@main\n")?
+            let config = DeployConfig { root: root.clone() }
+            let probs = join_str(dc_problems(config)?, "\n")
+            assert probs.contains("not 100.95.17.80")
+            assert probs.contains("registry.password")
+            let repo = Repo { root: root.clone(), name_with_owner: "Acme/MyApp", branch_name: "main" }
+            let workflows = list_workflows(root, "main")?
+            let workflow = find_deploy_workflow(workflows)?
+            let secrets = secrets_new(root, repo, config, workflow.clone(), .None)?
+            let read_from = as_read_from_files(secrets)
+            assert contains_str(read_from, "GHCR_TOKEN")
+            let only_workflow = match workflow.clone() { .Some(w) => w, .None => wf_of("") }
+            let wprobs = join_str(wf_problems(only_workflow, false)?, "\n")
+            assert wprobs.contains("secrets: inherit")
+            assert wprobs.contains("packages: write")
+            assert wprobs.contains("id-token: write")
+            assert wprobs.contains("cancel-in-progress")
+            true
+        }
+        let close_res = try std.r#test.TempDir.close(move t)
+        match close_res {
+            .Ok(_) => (),
+            .Err(e) => fail e,
+        }
+        match res {
+            .Ok(_) => (),
+            .Err(f) => fail f,
+        }
+    }
+}

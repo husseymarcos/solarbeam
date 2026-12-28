@@ -15,24 +15,26 @@ Solarbeam is a reusable GitHub Actions workflow that every app on bulbasaur call
 
 ## Let an agent do it
 
-Clone this repo and link the CLI and its skill once:
+Clone this repo, build the CLI with [Blood](https://github.com/anomalyco/blood), and link the CLI and its skill once:
 
 ```sh
+(cd blood && blood build --release -o ../bin/solarbeam)
 mkdir -p ~/.local/bin ~/.agents/skills ~/.claude/skills
-ln -s "$PWD/bin/solarbeam" ~/.local/bin/solarbeam
-ln -s "$PWD/skills/solarbeam" ~/.agents/skills/solarbeam
-ln -s "$PWD/skills/solarbeam" ~/.claude/skills/solarbeam
+ln -sf "$PWD/bin/solarbeam" ~/.local/bin/solarbeam
+ln -sf "$PWD/skills/solarbeam" ~/.agents/skills/solarbeam
+ln -sf "$PWD/skills/solarbeam" ~/.claude/skills/solarbeam
 ```
 
 Then, in any app, tell the agent **"set up CI/CD with Solarbeam"**. It sets everything up, merges the PR and follows the first deploy until the app is live. It stops at most once, for what only you have, such as a third-party API key. `git pull` here updates both.
 
 ## Add an app yourself
 
-Install the CLI once. It needs Ruby and a logged-in [`gh`](https://cli.github.com):
+Build the CLI once. It needs [Blood](https://github.com/anomalyco/blood) and a logged-in [`gh`](https://cli.github.com):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/husseymarcos/solarbeam/main/bin/solarbeam -o ~/.local/bin/solarbeam
-chmod +x ~/.local/bin/solarbeam
+git clone https://github.com/husseymarcos/solarbeam
+cd solarbeam/blood && blood build --release -o ../bin/solarbeam
+ln -sf "$PWD/../bin/solarbeam" ~/.local/bin/solarbeam
 ```
 
 Then, in an app that has a `Dockerfile` and answers 200 at `/up`, put its secrets in a gitignored `.env.deploy` and run (from a worktree, `init` also finds the file in the main checkout):
